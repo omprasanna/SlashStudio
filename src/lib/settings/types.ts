@@ -54,6 +54,10 @@ export interface UserSettings {
   preferredTextProvider: PreferredTextProvider;
   preferredImageProvider: PreferredImageProvider;
   preferredVideoProvider: PreferredVideoProvider;
+  preferredTextModel: string;
+  preferredImageModel: string;
+  preferredVideoT2vModel: string;
+  preferredVideoI2vModel: string;
   showQuotaHud: boolean;
 }
 
@@ -92,6 +96,10 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   preferredTextProvider: "auto",
   preferredImageProvider: "auto",
   preferredVideoProvider: "auto",
+  preferredTextModel: "",
+  preferredImageModel: "",
+  preferredVideoT2vModel: "",
+  preferredVideoI2vModel: "",
   showQuotaHud: true,
 };
 
@@ -209,6 +217,14 @@ export function parseUserSettings(raw: string | null): UserSettings {
         ["auto", "hf", "fal", "replicate"],
         DEFAULT_USER_SETTINGS.preferredVideoProvider
       ),
+      preferredTextModel: asString(parsed.preferredTextModel).trim().slice(0, 120),
+      preferredImageModel: asString(parsed.preferredImageModel).trim().slice(0, 120),
+      preferredVideoT2vModel: asString(parsed.preferredVideoT2vModel)
+        .trim()
+        .slice(0, 120),
+      preferredVideoI2vModel: asString(parsed.preferredVideoI2vModel)
+        .trim()
+        .slice(0, 120),
       showQuotaHud: asBool(
         parsed.showQuotaHud,
         DEFAULT_USER_SETTINGS.showQuotaHud

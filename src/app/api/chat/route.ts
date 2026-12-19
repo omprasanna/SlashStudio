@@ -11,6 +11,7 @@ interface ChatRequestBody {
   message?: string;
   history?: Array<{ role?: string; content?: string }>;
   preferredProvider?: string;
+  preferredModel?: string;
 }
 
 const CHAT_SYSTEM_INSTRUCTION =
@@ -141,6 +142,7 @@ export async function POST(request: Request) {
         signal: streamAbortController.signal,
       },
       preferredProvider: body.preferredProvider,
+      preferredModel: body.preferredModel,
     });
   } catch (error) {
     request.signal.removeEventListener("abort", onRequestAbort);

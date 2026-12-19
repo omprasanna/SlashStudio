@@ -11,6 +11,7 @@ import { MAX_PROVIDER_IMAGE_BYTES } from "../network";
 import { toSafeProviderError } from "../redact";
 import {
   ProviderError,
+  sanitizeHfSpaceId,
   type AdapterCredential,
   type ImageGenerateRequest,
   type ImageGenerateResult,
@@ -40,7 +41,7 @@ export const hfImageAdapter: ImageProviderAdapter = {
     cred: AdapterCredential
   ): Promise<ImageGenerateResult> {
     const token = cred.apiKey ?? process.env.HF_TOKEN?.trim();
-    const spaceId = getSpaceId();
+    const spaceId = sanitizeHfSpaceId(req.model) ?? getSpaceId();
     const { width, height } = aspectRatioToDimensions(req.flags?.ar);
     const steps = req.flags?.steps === 8 ? 8 : 4;
     const prompt = applyStylePreset(req.prompt, req.flags?.style);

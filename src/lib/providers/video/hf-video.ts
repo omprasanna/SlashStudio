@@ -5,54 +5,247 @@ import {
   connectGradioSpace,
   extractGradioFileUrl,
   fetchMediaBuffer,
-  resolveEndpointName,
 } from "../gradio-helper";
 import { applyStylePreset } from "../image/utils";
 import { MAX_PROVIDER_VIDEO_BYTES } from "../network";
 import { toSafeProviderError } from "../redact";
 import {
   ProviderError,
+  sanitizeHfSpaceId,
   type AdapterCredential,
+  type ImageInput,
   type VideoGenerateRequest,
   type VideoGenerateResult,
   type VideoProviderAdapter,
 } from "../types";
 
-const DEFAULT_T2V_SPACES = ["Wan-AI/Wan2.1", "Lightricks/LTX-Video"];
-const DEFAULT_I2V_SPACES = ["Wan-AI/Wan2.1", "Lightricks/LTX-Video"];
-const HF_VIDEO_TIMEOUT_MS = 10 * 60 * 1000;
+export const DEFAULT_I2V_SPACES = [
+  "zerogpu-aoti/wan2-2-fp8da-aoti-faster",
+  "multimodalart/wan2-1-fast",
+  "Lightricks/ltx-video-distilled",
+];
 
-async function resolveImageParamKey(
-  client: Client,
-  endpoint: string | number,
-  signal: AbortSignal
-): Promise<string> {
-  if (signal.aborted) {
-    throw abortError();
+export const DEFAULT_T2V_SPACES = [
+  "Lightricks/ltx-video-distilled",
+  "DeepRat/LTX-Video-ZeroGPU-Optimized",
+];
+
+const HF_VIDEO_TIMEOUT_MS = 10 * 60 * 1000;
+const UI_HELPER_ENDPOINT_RE =
+  /^\/?(?:handle_|update_|apply_|reset|clear|load_)/i;
+
+const IMAGE_PARAM_PRIORITY = [
+  "input_image",
+  "input_image_filepath",
+  "image",
+  "image_filepath",
+];
+
+export interface GradioParamMeta {
+  parameter_name?: string;
+  type?: string;
+  component?: string;
+}
+
+export interface GradioApiInfoLike {
+  named_endpoints?: Record<string, { parameters?: GradioParamMeta[] } | undefined>;
+}
+
+function getEndpointParamNames(
+  api: GradioApiInfoLike | null,
+  endpoint: string | number
+): string[] {
+  if (!api || typeof endpoint !== "string") return [];
+  const meta = api.named_endpoints?.[endpoint];
+  return (meta?.parameters ?? [])
+    .map((p) => p.parameter_name)
+    .filter((n): n is string => typeof n === "string" && n.length > 0);
+}
+
+function findPromptParamName(paramNames: string[]): string | null {
+  if (paramNames.includes("prompt")) return "prompt";
+  return (
+    paramNames.find((name) => {
+      const lower = name.toLowerCase();
+      return lower.includes("prompt") && !lower.includes("negative");
+    }) ?? null
+  );
+}
+
+function findImageParamName(paramNames: string[]): string | null {
+  for (const preferred of IMAGE_PARAM_PRIORITY) {
+    if (paramNames.includes(preferred)) return preferred;
   }
-  if (typeof endpoint !== "string") return "image";
-  try {
-    const api = await withAbort(client.view_api(), signal);
-    const meta = api.named_endpoints?.[endpoint] as
-      | { parameters?: Array<{ parameter_name?: string }> }
-      | undefined;
-    const names = (meta?.parameters ?? [])
-      .map((p) => p.parameter_name)
-      .filter((n): n is string => typeof n === "string");
-    if (names.includes("input_image") && !names.includes("image")) {
-      return "input_image";
-    }
-    if (names.includes("image")) {
-      return "image";
-    }
-    const imageLike = names.find((n) => n.toLowerCase().includes("image"));
-    if (imageLike) return imageLike;
-  } catch {
-    if (signal.aborted) {
-      throw abortError();
+  return (
+    paramNames.find((name) => {
+      const lower = name.toLowerCase();
+      return lower.includes("image") && !lower.includes("video");
+    }) ?? null
+  );
+}
+
+export function selectVideoEndpoint(
+  api: GradioApiInfoLike | null,
+  mode: "t2v" | "i2v"
+): string | number {
+  const named = Object.keys(api?.named_endpoints ?? {});
+  const preferred =
+    mode === "i2v"
+      ? [
+          "/image_to_video",
+          "/generate_video",
+          "/i2v",
+          "/generate",
+          "/infer",
+          "/predict",
+        ]
+      : [
+          "/text_to_video",
+          "/generate_video",
+          "/t2v",
+          "/generate",
+          "/infer",
+          "/predict",
+        ];
+
+  for (const candidate of preferred) {
+    if (named.includes(candidate)) {
+      if (mode === "i2v") {
+        const params = getEndpointParamNames(api, candidate);
+        if (params.length > 0 && findImageParamName(params) === null) {
+          continue;
+        }
+      }
+      return candidate;
     }
   }
-  return "image";
+
+  for (const endpoint of named) {
+    if (UI_HELPER_ENDPOINT_RE.test(endpoint)) continue;
+    const params = getEndpointParamNames(api, endpoint);
+    const hasPrompt = findPromptParamName(params) !== null;
+    const hasImage = findImageParamName(params) !== null;
+    if (hasPrompt && (mode === "t2v" || hasImage)) {
+      return endpoint;
+    }
+  }
+
+  const nonHelper = named.find((endpoint) => !UI_HELPER_ENDPOINT_RE.test(endpoint));
+  if (nonHelper) return nonHelper;
+  return named[0] ?? 0;
+}
+
+function buildVideoDimensions(
+  ar: string | undefined,
+  variant: "standard" | "ui"
+): { width: number; height: number } {
+  if (variant === "ui") {
+    switch (ar) {
+      case "16:9":
+        return { width: 704, height: 416 };
+      case "9:16":
+        return { width: 416, height: 704 };
+      case "4:3":
+        return { width: 640, height: 480 };
+      default:
+        return { width: 512, height: 512 };
+    }
+  }
+
+  switch (ar) {
+    case "16:9":
+      return { width: 832, height: 480 };
+    case "9:16":
+      return { width: 480, height: 832 };
+    case "4:3":
+      return { width: 640, height: 480 };
+    default:
+      return { width: 512, height: 512 };
+  }
+}
+
+export function buildSpacePayload(params: {
+  api: GradioApiInfoLike | null;
+  endpoint: string | number;
+  mode: "t2v" | "i2v";
+  prompt: string;
+  ar?: string;
+  sourceImage?: ImageInput;
+}): {
+  payload: Record<string, unknown>;
+  width: number;
+  height: number;
+} {
+  const paramNames = getEndpointParamNames(params.api, params.endpoint);
+  const stdDims = buildVideoDimensions(params.ar, "standard");
+  const uiDims = buildVideoDimensions(params.ar, "ui");
+
+  // Fallback for Spaces where view_api() metadata was unavailable.
+  if (paramNames.length === 0) {
+    const fallbackPayload: Record<string, unknown> = {
+      prompt: params.prompt,
+      width: stdDims.width,
+      height: stdDims.height,
+    };
+    if (params.mode === "i2v" && params.sourceImage) {
+      const buf = Buffer.from(params.sourceImage.base64, "base64");
+      fallbackPayload.image = handle_file(
+        new Blob([buf], { type: params.sourceImage.mimeType })
+      );
+    }
+    return {
+      payload: fallbackPayload,
+      width: stdDims.width,
+      height: stdDims.height,
+    };
+  }
+
+  const payload: Record<string, unknown> = {};
+  const promptKey = findPromptParamName(paramNames);
+  if (promptKey) {
+    payload[promptKey] = params.prompt;
+  }
+
+  if (params.mode === "i2v" && params.sourceImage) {
+    const imageKey = findImageParamName(paramNames);
+    if (!imageKey) {
+      throw new ProviderError({
+        provider: "hf-zerogpu",
+        code: "UNAVAILABLE",
+        status: 502,
+        message:
+          "Selected HF Space endpoint does not accept an input image for /animate.",
+        retryable: true,
+      });
+    }
+    const buf = Buffer.from(params.sourceImage.base64, "base64");
+    payload[imageKey] = handle_file(
+      new Blob([buf], { type: params.sourceImage.mimeType })
+    );
+  }
+
+  let outputWidth = stdDims.width;
+  let outputHeight = stdDims.height;
+
+  if (paramNames.includes("width") && paramNames.includes("height")) {
+    payload.width = stdDims.width;
+    payload.height = stdDims.height;
+  } else if (
+    paramNames.includes("width_ui") &&
+    paramNames.includes("height_ui")
+  ) {
+    payload.width_ui = uiDims.width;
+    payload.height_ui = uiDims.height;
+    outputWidth = uiDims.width;
+    outputHeight = uiDims.height;
+  }
+
+  if (paramNames.includes("mode")) {
+    payload.mode =
+      params.mode === "i2v" ? "image-to-video" : "text-to-video";
+  }
+
+  return { payload, width: outputWidth, height: outputHeight };
 }
 
 function getConfiguredSpaces(mode: "t2v" | "i2v"): string[] {
@@ -67,19 +260,6 @@ function getConfiguredSpaces(mode: "t2v" | "i2v"): string[] {
 
   if (parsed && parsed.length > 0) return parsed;
   return mode === "i2v" ? DEFAULT_I2V_SPACES : DEFAULT_T2V_SPACES;
-}
-
-function buildVideoDimensions(ar?: string): { width: number; height: number } {
-  switch (ar) {
-    case "16:9":
-      return { width: 832, height: 480 };
-    case "9:16":
-      return { width: 480, height: 832 };
-    case "4:3":
-      return { width: 768, height: 576 };
-    default:
-      return { width: 640, height: 640 };
-  }
 }
 
 function videoCancelledError(): ProviderError {
@@ -115,10 +295,17 @@ export const hfVideoAdapter: VideoProviderAdapter = {
     cred: AdapterCredential
   ): Promise<VideoGenerateResult> {
     const token = cred.apiKey ?? process.env.HF_TOKEN?.trim();
-    const spaces = getConfiguredSpaces(req.mode);
+    const configuredSpaces = getConfiguredSpaces(req.mode);
+    const overrideSpace = sanitizeHfSpaceId(req.model);
+    const spaces = overrideSpace
+      ? [
+          overrideSpace,
+          ...configuredSpaces.filter((s) => s !== overrideSpace),
+        ]
+      : configuredSpaces;
     const prompt = applyStylePreset(req.prompt, req.flags?.style);
-    const { width, height } = buildVideoDimensions(req.flags?.ar);
 
+    const failureReasons: string[] = [];
     let lastError: ProviderError | null = null;
 
     for (const spaceId of spaces) {
@@ -174,39 +361,37 @@ export const hfVideoAdapter: VideoProviderAdapter = {
           throw videoTimeoutError(spaceId);
         }
 
-        const endpoint = await resolveEndpointName(
-          client,
-          [
-            req.mode === "i2v" ? "/image_to_video" : "/text_to_video",
-            "/generate",
-            "/infer",
-            "/predict",
-          ],
-          spaceController.signal
-        );
+        let api: GradioApiInfoLike | null = null;
+        try {
+          api = (await withAbort(
+            client.view_api(),
+            spaceController.signal
+          )) as GradioApiInfoLike;
+        } catch {
+          if (req.signal?.aborted) {
+            throw videoCancelledError();
+          }
+          if (timedOut) {
+            throw videoTimeoutError(spaceId);
+          }
+          api = null;
+        }
+
+        const endpoint = selectVideoEndpoint(api, req.mode);
+        const { payload, width, height } = buildSpacePayload({
+          api,
+          endpoint,
+          mode: req.mode,
+          prompt,
+          ar: req.flags?.ar,
+          sourceImage: req.sourceImage,
+        });
 
         if (req.signal?.aborted) {
           throw videoCancelledError();
         }
         if (timedOut) {
           throw videoTimeoutError(spaceId);
-        }
-
-        const payload: Record<string, unknown> = {
-          prompt,
-          width,
-          height,
-        };
-
-        if (req.mode === "i2v" && req.sourceImage) {
-          const imageKey = await resolveImageParamKey(
-            client,
-            endpoint,
-            spaceController.signal
-          );
-          const buf = Buffer.from(req.sourceImage.base64, "base64");
-          const blob = new Blob([buf], { type: req.sourceImage.mimeType });
-          payload[imageKey] = handle_file(blob);
         }
 
         const job = client.submit(endpoint, payload);
@@ -314,12 +499,15 @@ export const hfVideoAdapter: VideoProviderAdapter = {
         if (req.signal?.aborted) {
           throw videoCancelledError();
         }
-        lastError = timedOut
+        const safeErr = timedOut
           ? videoTimeoutError(spaceId)
           : toSafeProviderError("hf-zerogpu", error, [token]);
-        if (!lastError.retryable) {
-          throw lastError;
+        if (safeErr.code === "CANCELLED") {
+          throw safeErr;
         }
+        lastError = safeErr;
+        failureReasons.push(`${spaceId}: ${safeErr.message}`);
+        // Always continue to the next configured Space on Space-level errors (404, runtime error, timeout, etc.).
       } finally {
         clearTimeout(spaceTimer);
         req.signal?.removeEventListener("abort", onExternalAbort);
@@ -328,15 +516,15 @@ export const hfVideoAdapter: VideoProviderAdapter = {
       }
     }
 
-    throw (
-      lastError ??
-      new ProviderError({
-        provider: "hf-zerogpu",
-        code: "UNAVAILABLE",
-        status: 503,
-        message: "All configured HF ZeroGPU video spaces failed.",
-        retryable: true,
-      })
-    );
+    throw new ProviderError({
+      provider: "hf-zerogpu",
+      code: lastError?.code ?? "UNAVAILABLE",
+      status: lastError?.status ?? 503,
+      message:
+        failureReasons.length > 0
+          ? `All configured HF ZeroGPU video Spaces failed (${failureReasons.join(" | ")}).`
+          : "All configured HF ZeroGPU video spaces failed.",
+      retryable: true,
+    });
   },
 };

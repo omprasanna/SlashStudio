@@ -514,16 +514,16 @@ export function RightSplitPane({
   if (!desktopOpen && !mobileOpen) return null;
 
   const compact = settings.layoutDensity === "compact";
-  // Respect Tab 1 Split Ratio setting (50/50 vs 65/35)
+  // Respect Tab 1 Split Ratio setting (50/50 vs 65/35) on the outer flex item
   const desktopWidthClass =
     settings.splitRatio === "50/50"
-      ? "w-[360px] lg:w-[44%] xl:w-[46%] lg:min-w-[340px] lg:max-w-[680px]"
-      : "w-[360px] lg:w-[35%] lg:min-w-[320px] lg:max-w-[440px]";
+      ? "lg:w-[44%] xl:w-[46%] lg:min-w-[340px] lg:max-w-[680px]"
+      : "lg:w-[35%] lg:min-w-[320px] lg:max-w-[440px]";
 
   const panelBody = (
     <aside
       aria-label={isShowcase ? "Showcase Gallery" : "Live gallery and job queue"}
-      className={`flex h-full shrink-0 flex-col justify-between border-l border-border bg-panel ${desktopWidthClass}`}
+      className="flex h-full w-full flex-col justify-between border-l border-border bg-panel"
     >
       {/* Top Header: Showcase Gallery OR 2-Tab Live Gallery + Job Queue */}
       <div className="flex min-h-0 flex-1 flex-col">
@@ -889,7 +889,9 @@ export function RightSplitPane({
     <>
       {/* Desktop right pane (avoid duplicate DOM/video requests while mobile drawer is active) */}
       {desktopOpen && !mobileOpen && (
-        <div className="hidden h-full shrink-0 lg:flex">{panelBody}</div>
+        <div className={`hidden h-full shrink-0 lg:flex ${desktopWidthClass}`}>
+          {panelBody}
+        </div>
       )}
 
       {/* Mobile / tablet slide-over panel (inset-0 adapts to banner height) */}
@@ -900,7 +902,7 @@ export function RightSplitPane({
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <div className="relative z-10 flex h-full max-w-[92vw]">
+          <div className="relative z-10 flex h-full w-[360px] max-w-[92vw]">
             {panelBody}
           </div>
         </div>

@@ -8,6 +8,7 @@ import {
 import { toSafeProviderError } from "../redact";
 import {
   ProviderError,
+  sanitizeModelId,
   type AdapterCredential,
   type ImageGenerateRequest,
   type ImageGenerateResult,
@@ -42,12 +43,13 @@ export const falImageAdapter: ImageProviderAdapter = {
       });
     }
 
+    const model = sanitizeModelId(req.model) ?? FAL_IMAGE_MODEL;
     const { width, height } = aspectRatioToDimensions(req.flags?.ar);
     const steps = req.flags?.steps === 8 ? 8 : 4;
     const prompt = applyStylePreset(req.prompt, req.flags?.style);
 
     try {
-      const response = await fetch(`https://fal.run/${FAL_IMAGE_MODEL}`, {
+      const response = await fetch(`https://fal.run/${model}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -123,7 +125,7 @@ export const falImageAdapter: ImageProviderAdapter = {
         width,
         height,
         provider: "fal",
-        model: FAL_IMAGE_MODEL,
+        model,
         unitsUsed: 1,
         unitType: "requests",
       };

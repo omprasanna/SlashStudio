@@ -12,17 +12,20 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import type { UserSettings } from "@/lib/settings/types";
+import type { ByokKeyVault, UserSettings } from "@/lib/settings/types";
 import { formatProviderName } from "@/lib/workspace/byok-client";
+import type { ComposerModality } from "@/lib/workspace/model-catalog";
 import {
   getSlashAutocompleteSuggestions,
   parseSlashInput,
   type AutocompleteSuggestion,
 } from "@/lib/workspace/slash-commands";
+import { ModelPicker } from "./model-picker";
 import type {
   DirectEnhanceUndoState,
   EnhancePreviewState,
   PendingAttachment,
+  QuotaHudResponse,
 } from "./types";
 
 interface ComposerProps {
@@ -30,6 +33,11 @@ interface ComposerProps {
   onInputChange: (next: string) => void;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   settings: UserSettings;
+  vault: ByokKeyVault;
+  hud: QuotaHudResponse | null;
+  isAdmin: boolean;
+  useByok: boolean;
+  onSelectModel: (patch: Partial<UserSettings>) => void;
   attachment: PendingAttachment | null;
   uploadingAttachment: boolean;
   onUploadFile: (file: File) => Promise<void>;
@@ -57,6 +65,11 @@ export function Composer({
   onInputChange,
   inputRef,
   settings,
+  vault,
+  hud,
+  isAdmin,
+  useByok,
+  onSelectModel,
   attachment,
   uploadingAttachment,
   onUploadFile,
@@ -238,6 +251,14 @@ export function Composer({
 
   const compact = settings.layoutDensity === "compact";
   const isMonoInput = input.trimStart().startsWith("/");
+  const activeComposerModality: ComposerModality =
+    parsed.command === "imagine"
+      ? "image"
+      : parsed.command === "video"
+        ? "video-t2v"
+        : parsed.command === "animate"
+          ? "video-i2v"
+          : "text";
 
   return (
     <div className="flex w-full flex-col gap-2.5">
@@ -462,117 +483,132 @@ export function Composer({
             </div>
           )}
 
-          {/* Main Input Row */}
-          <div className="flex items-end gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              onChange={handleFilePick}
-              className="hidden"
-              aria-hidden="true"
-              tabIndex={-1}
-            />
+          {/* Row 1: Full-width Prompt Textarea */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={handleFilePick}
+            className="hidden"
+            aria-hidden="true"
+            tabIndex={-1}
+          />
 
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploadingAttachment}
-              aria-label="Attach image for /animate"
-              title="Attach image (PNG, JPG, WebP up to 10 MB)"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-            >
-              <Paperclip className="h-4 w-4" strokeWidth={1.5} />
-            </button>
+          <textarea
+            ref={inputRef}
+            rows={1}
+            value={input}
+            onChange={(e) => {
+              onInputChange(e.target.value);
+              setCaretPos(e.target.selectionStart ?? e.target.value.length);
+              setPopoverDismissedFor(null);
+            }}
+            onFocus={(e) => {
+              setIsInputFocused(true);
+              setCaretPos(e.currentTarget.selectionStart ?? input.length);
+            }}
+            onBlur={() => setIsInputFocused(false)}
+            onClick={(e) =>
+              setCaretPos(e.currentTarget.selectionStart ?? input.length)
+            }
+            onKeyUp={(e) =>
+              setCaretPos(e.currentTarget.selectionStart ?? input.length)
+            }
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            role="combobox"
+            aria-expanded={showPopover}
+            aria-controls={showPopover ? listboxId : undefined}
+            aria-activedescendant={
+              showPopover ? `${listboxId}-${clampedSelectedIndex}` : undefined
+            }
+            aria-autocomplete="list"
+            aria-label="Prompt or slash command"
+            placeholder="Type / for commands or enter a prompt…"
+            className={`max-h-40 min-h-[36px] w-full resize-none border-0 bg-transparent px-1 py-1 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-0 ${
+              isMonoInput
+                ? "font-mono text-[13px] leading-6"
+                : "text-[length:var(--slash-font-size,15px)] leading-6"
+            }`}
+          />
 
-            <textarea
-              ref={inputRef}
-              rows={1}
-              value={input}
-              onChange={(e) => {
-                onInputChange(e.target.value);
-                setCaretPos(e.target.selectionStart ?? e.target.value.length);
-                setPopoverDismissedFor(null);
-              }}
-              onFocus={(e) => {
-                setIsInputFocused(true);
-                setCaretPos(e.currentTarget.selectionStart ?? input.length);
-              }}
-              onBlur={() => setIsInputFocused(false)}
-              onClick={(e) =>
-                setCaretPos(e.currentTarget.selectionStart ?? input.length)
-              }
-              onKeyUp={(e) =>
-                setCaretPos(e.currentTarget.selectionStart ?? input.length)
-              }
-              onKeyDown={handleKeyDown}
-              onPaste={handlePaste}
-              role="combobox"
-              aria-expanded={showPopover}
-              aria-controls={showPopover ? listboxId : undefined}
-              aria-activedescendant={
-                showPopover ? `${listboxId}-${clampedSelectedIndex}` : undefined
-              }
-              aria-autocomplete="list"
-              aria-label="Prompt or slash command"
-              placeholder="Type / for commands or enter a prompt…"
-              className={`max-h-40 min-h-[32px] flex-1 resize-none border-0 bg-transparent py-1 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-0 ${
-                isMonoInput
-                  ? "font-mono text-[13px] leading-6"
-                  : "text-[length:var(--slash-font-size,15px)] leading-6"
-              }`}
-            />
-
-            {/* Explicit On-Demand Enhance Button (NEVER fires automatically on submit) */}
-            <button
-              type="button"
-              disabled={!canEnhance}
-              onClick={() => void onEnhanceClick()}
-              title="Enhance draft prompt on-demand via fast text/vision model"
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded border border-border bg-panel px-2.5 text-[12px] font-medium text-foreground transition-colors hover:border-primary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              {enhancing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-              ) : (
-                <Sparkles
-                  className="h-3.5 w-3.5 text-primary"
-                  strokeWidth={1.5}
-                />
-              )}
-              <span>Enhance</span>
-            </button>
-
-            {/* Send / Stop Button */}
-            {isStreaming ? (
+          {/* Row 2: Bottom Action Bar (Attach + Model Picker left | Enhance + Send right) */}
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <div className="flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
-                onClick={onStopStream}
-                aria-label="Stop generating"
-                title="Stop generating"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-destructive text-destructive-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploadingAttachment}
+                aria-label="Attach image for /animate"
+                title="Attach image (PNG, JPG, WebP up to 10 MB)"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
               >
-                <Square className="h-3.5 w-3.5 fill-current" strokeWidth={1.5} />
+                <Paperclip className="h-4 w-4" strokeWidth={1.5} />
               </button>
-            ) : (
+
+              <ModelPicker
+                modality={activeComposerModality}
+                settings={settings}
+                vault={vault}
+                hud={hud}
+                isAdmin={isAdmin}
+                useByok={useByok}
+                onSelectModel={onSelectModel}
+              />
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              {/* Explicit On-Demand Enhance Button (NEVER fires automatically on submit) */}
               <button
                 type="button"
-                disabled={!canSend}
-                onClick={() => void onSubmit()}
-                aria-label="Send prompt"
-                title={
-                  settings.sendKeybinding === "enter"
-                    ? "Send (Enter)"
-                    : "Send (Ctrl/Cmd + Enter)"
-                }
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={!canEnhance}
+                onClick={() => void onEnhanceClick()}
+                title="Enhance draft prompt on-demand via fast Auto text/vision chain"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded border border-border bg-panel px-2.5 text-[12px] font-medium text-foreground transition-colors hover:border-primary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {submitting ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                {enhancing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
                 ) : (
-                  <ArrowUp className="h-4 w-4" strokeWidth={1.75} />
+                  <Sparkles
+                    className="h-3.5 w-3.5 text-primary"
+                    strokeWidth={1.5}
+                  />
                 )}
+                <span>Enhance</span>
               </button>
-            )}
+
+              {/* Send / Stop Button */}
+              {isStreaming ? (
+                <button
+                  type="button"
+                  onClick={onStopStream}
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-destructive text-destructive-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" strokeWidth={1.5} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  onClick={() => void onSubmit()}
+                  aria-label="Send prompt"
+                  title={
+                    settings.sendKeybinding === "enter"
+                      ? "Send (Enter)"
+                      : "Send (Ctrl/Cmd + Enter)"
+                  }
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {submitting ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ArrowUp className="h-4 w-4" strokeWidth={1.75} />
+                  )}
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Inline Slash-Command Flags & Validation Hint Strip */}

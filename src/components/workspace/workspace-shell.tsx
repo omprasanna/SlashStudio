@@ -1343,9 +1343,7 @@ export function WorkspaceShell({
         prompt: parsed.prompt,
         command: parsed.command,
         flags: parsed.isSlashCommand ? parsed.effectiveFlags : undefined,
-        preferredProvider: useByok
-          ? byokProvider
-          : getPreferredProviderParam("text", settings),
+        preferredProvider: useByok ? byokProvider : undefined,
       };
 
       if (attachment) {
@@ -1604,6 +1602,10 @@ export function WorkspaceShell({
             preferredProvider: useByok
               ? byokProvider
               : getPreferredProviderParam("image", settings),
+            preferredModel:
+              !useByok || byokProvider === settings.preferredImageProvider
+                ? settings.preferredImageModel || undefined
+                : undefined,
           }),
         });
 
@@ -1811,6 +1813,12 @@ export function WorkspaceShell({
           preferredProvider: useByok
             ? byokProvider
             : getPreferredProviderParam("video", settings),
+          preferredModel:
+            !useByok || byokProvider === settings.preferredVideoProvider
+              ? (mode === "i2v"
+                  ? settings.preferredVideoI2vModel
+                  : settings.preferredVideoT2vModel) || undefined
+              : undefined,
         };
 
         if (mode === "i2v" && attachedSnapshot) {
@@ -2065,6 +2073,10 @@ export function WorkspaceShell({
           preferredProvider: useByok
             ? byokProvider
             : getPreferredProviderParam("text", settings),
+          preferredModel:
+            !useByok || byokProvider === settings.preferredTextProvider
+              ? settings.preferredTextModel || undefined
+              : undefined,
         }),
       });
 
@@ -2462,11 +2474,15 @@ export function WorkspaceShell({
           messages={displayedMessages}
           loadingMessages={displayedLoadingMessages}
           isAdmin={initialIsAdmin}
+          useByok={useByok}
           isShowcase={isShowcaseView}
           showcaseEnabled={showcaseEnabled}
           hasAnyByokKey={hasAnyByokKey}
           onSwitchToByok={handleSwitchToByok}
           settings={settings}
+          vault={vault}
+          hud={hud}
+          onSelectModel={(patch) => updateSettings(patch)}
           effectiveReducedMotion={effectiveReducedMotion}
           nowMs={nowMs}
           notice={notice}

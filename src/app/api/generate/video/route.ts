@@ -48,6 +48,7 @@ interface GenerateVideoBody {
   sourceImageMimeType?: string | null;
   flags?: GenerationFlags;
   preferredProvider?: string | null;
+  preferredModel?: string | null;
 }
 
 function mediaInputErrorResponse(error: MediaInputError): NextResponse {
@@ -127,6 +128,10 @@ export async function POST(request: Request) {
     body.preferredProvider.trim()
       ? body.preferredProvider.trim()
       : null;
+  const preferredModel =
+    typeof body.preferredModel === "string" && body.preferredModel.trim()
+      ? body.preferredModel.trim()
+      : null;
   const sourceAssetId =
     typeof body.sourceAssetId === "string" && body.sourceAssetId.trim()
       ? body.sourceAssetId.trim()
@@ -188,6 +193,7 @@ export async function POST(request: Request) {
           signal: request.signal,
         },
         preferredProvider,
+        preferredModel,
       });
     } catch (error) {
       return handleProviderRouteError(error, [
@@ -205,6 +211,7 @@ export async function POST(request: Request) {
       enhancedPrompt,
       flags,
       preferredProvider,
+      preferredModel,
       requiresByok: true,
       byokProvider: auth.byok.provider,
       retryCount: 0,
@@ -422,6 +429,7 @@ export async function POST(request: Request) {
     enhancedPrompt,
     flags,
     preferredProvider,
+    preferredModel,
     requiresByok: Boolean(auth.byok),
     byokProvider: auth.byok?.provider ?? null,
     retryCount: 0,

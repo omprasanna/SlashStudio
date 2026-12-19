@@ -372,6 +372,7 @@ async function processJob(job: Job): Promise<void> {
         },
       },
       preferredProvider: payload.preferredProvider ?? null,
+      preferredModel: payload.preferredModel ?? null,
     });
 
     const afterGeneration = db

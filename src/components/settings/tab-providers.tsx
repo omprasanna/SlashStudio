@@ -595,6 +595,7 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
               onChange={(event) =>
                 updateSettings({
                   preferredTextProvider: event.target.value as PreferredTextProvider,
+                  preferredTextModel: "",
                 })
               }
               className="rounded-lg border border-border bg-card py-2 pl-3 pr-8 text-[13px] leading-[18px] text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
@@ -617,6 +618,7 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
                 updateSettings({
                   preferredImageProvider: event.target
                     .value as PreferredImageProvider,
+                  preferredImageModel: "",
                 })
               }
               className="rounded-lg border border-border bg-card py-2 pl-3 pr-8 text-[13px] leading-[18px] text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
@@ -641,6 +643,8 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
                 updateSettings({
                   preferredVideoProvider: event.target
                     .value as PreferredVideoProvider,
+                  preferredVideoT2vModel: "",
+                  preferredVideoI2vModel: "",
                 })
               }
               className="rounded-lg border border-border bg-card py-2 pl-3 pr-8 text-[13px] leading-[18px] text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"

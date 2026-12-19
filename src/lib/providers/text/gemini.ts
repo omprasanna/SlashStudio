@@ -3,6 +3,7 @@ import { abortError, requestSignal } from "../abort";
 import { toSafeProviderError } from "../redact";
 import {
   ProviderError,
+  sanitizeModelId,
   type AdapterCredential,
   type TextGenerateRequest,
   type TextGenerateResult,
@@ -94,7 +95,7 @@ export const geminiTextAdapter: TextProviderAdapter = {
       });
     }
 
-    const model = getGeminiModel();
+    const model = sanitizeModelId(req.model) ?? getGeminiModel();
     try {
       const ai = new GoogleGenAI({ apiKey });
       const interaction = await ai.interactions.create(
@@ -140,7 +141,7 @@ export const geminiTextAdapter: TextProviderAdapter = {
       });
     }
 
-    const model = getGeminiModel();
+    const model = sanitizeModelId(req.model) ?? getGeminiModel();
     const controller = new AbortController();
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;

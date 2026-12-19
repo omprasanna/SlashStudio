@@ -8,6 +8,7 @@ import {
 import { toSafeProviderError } from "../redact";
 import {
   ProviderError,
+  sanitizeModelId,
   type AdapterCredential,
   type ImageGenerateRequest,
   type ImageGenerateResult,
@@ -52,6 +53,7 @@ export const openaiImageAdapter: ImageProviderAdapter = {
       });
     }
 
+    const model = sanitizeModelId(req.model) ?? OPENAI_IMAGE_MODEL;
     const { size, width, height } = resolveOpenAIImageDimensions(req.flags?.ar);
     const prompt = applyStylePreset(req.prompt, req.flags?.style);
 
@@ -63,7 +65,7 @@ export const openaiImageAdapter: ImageProviderAdapter = {
           Authorization: `Bearer ${cred.apiKey}`,
         },
         body: JSON.stringify({
-          model: OPENAI_IMAGE_MODEL,
+          model,
           prompt,
           size,
         }),
@@ -138,7 +140,7 @@ export const openaiImageAdapter: ImageProviderAdapter = {
         width,
         height,
         provider: "openai",
-        model: OPENAI_IMAGE_MODEL,
+        model,
         unitsUsed: 1,
         unitType: "requests",
       };

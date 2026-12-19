@@ -19,6 +19,7 @@ import {
   AllProvidersExhaustedError,
   normalizeProviderId,
   ProviderError,
+  sanitizeModelId,
   type AdapterCredential,
   type ImageGenerateRequest,
   type ImageGenerateResult,
@@ -184,12 +185,15 @@ export async function routeTextGenerate(params: {
   auth: RequestAuthContext;
   request: TextGenerateRequest;
   preferredProvider?: string | null;
+  preferredModel?: string | null;
   registry?: AdapterRegistry;
   hooks?: RouterHooks;
 }): Promise<RoutedTextResult> {
   const registry = params.registry ?? DEFAULT_ADAPTER_REGISTRY;
   const hooks = buildHooks(params.hooks);
   const byok = resolveByokTarget(params.auth, "text", registry);
+  const normalizedPreferred = normalizeProviderId(params.preferredProvider);
+  const cleanModel = sanitizeModelId(params.preferredModel);
 
   // Strict BYOK path: never falls back to Admin .env pool and never writes daily_usage.
   if (byok) {
@@ -203,7 +207,17 @@ export async function routeTextGenerate(params: {
         retryable: false,
       });
     }
-    const result = await adapter.generateText(params.request, byok.cred);
+    const byokModel =
+      cleanModel &&
+      (!normalizedPreferred ||
+        normalizedPreferred === "auto" ||
+        normalizedPreferred === byok.provider)
+        ? cleanModel
+        : undefined;
+    const reqForAdapter = byokModel
+      ? { ...params.request, model: byokModel }
+      : params.request;
+    const result = await adapter.generateText(reqForAdapter, byok.cred);
     return { ...result, fallbackReason: null };
   }
 
@@ -240,9 +254,17 @@ export async function routeTextGenerate(params: {
       continue;
     }
 
+    const reqForAdapter =
+      cleanModel &&
+      normalizedPreferred &&
+      normalizedPreferred !== "auto" &&
+      providerId === normalizedPreferred
+        ? { ...params.request, model: cleanModel }
+        : params.request;
+
     attempted.push(providerId);
     try {
-      const result = await adapter.generateText(params.request, { isByok: false });
+      const result = await adapter.generateText(reqForAdapter, { isByok: false });
       hooks.recordUsage({
         provider: providerId,
         modality: "text",
@@ -291,12 +313,15 @@ export async function routeTextStream(params: {
   auth: RequestAuthContext;
   request: TextGenerateRequest;
   preferredProvider?: string | null;
+  preferredModel?: string | null;
   registry?: AdapterRegistry;
   hooks?: RouterHooks;
 }): Promise<RoutedTextStream> {
   const registry = params.registry ?? DEFAULT_ADAPTER_REGISTRY;
   const hooks = buildHooks(params.hooks);
   const byok = resolveByokTarget(params.auth, "text", registry);
+  const normalizedPreferred = normalizeProviderId(params.preferredProvider);
+  const cleanModel = sanitizeModelId(params.preferredModel);
 
   async function primeIterator(
     iterable: AsyncIterable<TextStreamChunk>
@@ -364,11 +389,21 @@ export async function routeTextStream(params: {
         retryable: false,
       });
     }
-    const rawStream = adapter.streamText(params.request, byok.cred);
+    const byokModel =
+      cleanModel &&
+      (!normalizedPreferred ||
+        normalizedPreferred === "auto" ||
+        normalizedPreferred === byok.provider)
+        ? cleanModel
+        : undefined;
+    const reqForAdapter = byokModel
+      ? { ...params.request, model: byokModel }
+      : params.request;
+    const rawStream = adapter.streamText(reqForAdapter, byok.cred);
     const primed = await primeIterator(rawStream);
     return {
       provider: byok.provider,
-      model: adapter.getModel(Boolean(params.request.image)),
+      model: byokModel ?? adapter.getModel(Boolean(params.request.image)),
       fallbackReason: null,
       stream: primed,
     };
@@ -407,9 +442,17 @@ export async function routeTextStream(params: {
       continue;
     }
 
+    const reqForAdapter =
+      cleanModel &&
+      normalizedPreferred &&
+      normalizedPreferred !== "auto" &&
+      providerId === normalizedPreferred
+        ? { ...params.request, model: cleanModel }
+        : params.request;
+
     attempted.push(providerId);
     try {
-      const rawStream = adapter.streamText(params.request, { isByok: false });
+      const rawStream = adapter.streamText(reqForAdapter, { isByok: false });
       const primed = await primeIterator(rawStream);
 
       const primedIterator = primed[Symbol.asyncIterator]();
@@ -475,7 +518,7 @@ export async function routeTextStream(params: {
 
       return {
         provider: providerId,
-        model: adapter.getModel(Boolean(params.request.image)),
+        model: reqForAdapter.model ?? adapter.getModel(Boolean(params.request.image)),
         fallbackReason: formatFallbackReason(reasons),
         stream: trackedStream,
       };
@@ -517,16 +560,29 @@ export async function routeImageGenerate(params: {
   auth: RequestAuthContext;
   request: ImageGenerateRequest;
   preferredProvider?: string | null;
+  preferredModel?: string | null;
   registry?: AdapterRegistry;
   hooks?: RouterHooks;
 }): Promise<RoutedImageResult> {
   const registry = params.registry ?? DEFAULT_ADAPTER_REGISTRY;
   const hooks = buildHooks(params.hooks);
   const byok = resolveByokTarget(params.auth, "image", registry);
+  const normalizedPreferred = normalizeProviderId(params.preferredProvider);
+  const cleanModel = sanitizeModelId(params.preferredModel);
 
   if (byok) {
     const adapter = registry.image[byok.provider]!;
-    const result = await adapter.generateImage(params.request, byok.cred);
+    const byokModel =
+      cleanModel &&
+      (!normalizedPreferred ||
+        normalizedPreferred === "auto" ||
+        normalizedPreferred === byok.provider)
+        ? cleanModel
+        : undefined;
+    const reqForAdapter = byokModel
+      ? { ...params.request, model: byokModel }
+      : params.request;
+    const result = await adapter.generateImage(reqForAdapter, byok.cred);
     return { ...result, fallbackReason: null };
   }
 
@@ -563,9 +619,17 @@ export async function routeImageGenerate(params: {
       continue;
     }
 
+    const reqForAdapter =
+      cleanModel &&
+      normalizedPreferred &&
+      normalizedPreferred !== "auto" &&
+      providerId === normalizedPreferred
+        ? { ...params.request, model: cleanModel }
+        : params.request;
+
     attempted.push(providerId);
     try {
-      const result = await adapter.generateImage(params.request, { isByok: false });
+      const result = await adapter.generateImage(reqForAdapter, { isByok: false });
       hooks.recordUsage({
         provider: providerId,
         modality: "image",
@@ -618,16 +682,29 @@ export async function routeVideoGenerate(params: {
   auth: RequestAuthContext;
   request: VideoGenerateRequest;
   preferredProvider?: string | null;
+  preferredModel?: string | null;
   registry?: AdapterRegistry;
   hooks?: RouterHooks;
 }): Promise<RoutedVideoResult> {
   const registry = params.registry ?? DEFAULT_ADAPTER_REGISTRY;
   const hooks = buildHooks(params.hooks);
   const byok = resolveByokTarget(params.auth, "video", registry);
+  const normalizedPreferred = normalizeProviderId(params.preferredProvider);
+  const cleanModel = sanitizeModelId(params.preferredModel);
 
   if (byok) {
     const adapter = registry.video[byok.provider]!;
-    const result = await adapter.generateVideo(params.request, byok.cred);
+    const byokModel =
+      cleanModel &&
+      (!normalizedPreferred ||
+        normalizedPreferred === "auto" ||
+        normalizedPreferred === byok.provider)
+        ? cleanModel
+        : undefined;
+    const reqForAdapter = byokModel
+      ? { ...params.request, model: byokModel }
+      : params.request;
+    const result = await adapter.generateVideo(reqForAdapter, byok.cred);
     return { ...result, fallbackReason: null };
   }
 
@@ -664,9 +741,17 @@ export async function routeVideoGenerate(params: {
       continue;
     }
 
+    const reqForAdapter =
+      cleanModel &&
+      normalizedPreferred &&
+      normalizedPreferred !== "auto" &&
+      providerId === normalizedPreferred
+        ? { ...params.request, model: cleanModel }
+        : params.request;
+
     attempted.push(providerId);
     try {
-      const result = await adapter.generateVideo(params.request, { isByok: false });
+      const result = await adapter.generateVideo(reqForAdapter, { isByok: false });
       hooks.recordUsage({
         provider: providerId,
         modality: "video",

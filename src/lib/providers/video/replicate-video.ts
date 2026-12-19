@@ -10,6 +10,7 @@ import {
 import { toSafeProviderError } from "../redact";
 import {
   ProviderError,
+  sanitizeModelId,
   type AdapterCredential,
   type VideoGenerateRequest,
   type VideoGenerateResult,
@@ -63,7 +64,7 @@ export const replicateVideoAdapter: VideoProviderAdapter = {
       });
     }
 
-    const model = this.getModel(req.mode);
+    const model = sanitizeModelId(req.model) ?? this.getModel(req.mode);
     const prompt = applyStylePreset(req.prompt, req.flags?.style);
 
     try {

@@ -8,6 +8,7 @@ import {
 import { toSafeProviderError } from "../redact";
 import {
   ProviderError,
+  sanitizeModelId,
   type AdapterCredential,
   type ImageGenerateRequest,
   type ImageGenerateResult,
@@ -42,12 +43,13 @@ export const replicateImageAdapter: ImageProviderAdapter = {
       });
     }
 
+    const model = sanitizeModelId(req.model) ?? REPLICATE_IMAGE_MODEL;
     const { width, height } = aspectRatioToDimensions(req.flags?.ar);
     const prompt = applyStylePreset(req.prompt, req.flags?.style);
 
     try {
       const response = await fetch(
-        `https://api.replicate.com/v1/models/${REPLICATE_IMAGE_MODEL}/predictions`,
+        `https://api.replicate.com/v1/models/${model}/predictions`,
         {
           method: "POST",
           headers: {
@@ -129,7 +131,7 @@ export const replicateImageAdapter: ImageProviderAdapter = {
         width,
         height,
         provider: "replicate",
-        model: REPLICATE_IMAGE_MODEL,
+        model,
         unitsUsed: 1,
         unitType: "requests",
       };

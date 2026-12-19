@@ -1,5 +1,6 @@
 import {
   ProviderError,
+  sanitizeModelId,
   type AdapterCredential,
   type TextGenerateRequest,
   type TextProviderAdapter,
@@ -12,7 +13,7 @@ import {
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_OPENAI_MODEL = "gpt-4o-mini";
 
-function resolveConfig(cred: AdapterCredential) {
+function resolveConfig(cred: AdapterCredential, modelOverride?: string) {
   if (!cred.isByok || !cred.apiKey) {
     throw new ProviderError({
       provider: "openai",
@@ -29,7 +30,9 @@ function resolveConfig(cred: AdapterCredential) {
       process.env.OPENAI_BASE_URL?.trim() ||
       DEFAULT_OPENAI_BASE_URL,
     apiKey: cred.apiKey,
-    model: process.env.OPENAI_TEXT_MODEL?.trim() || DEFAULT_OPENAI_MODEL,
+    model:
+      sanitizeModelId(modelOverride) ??
+      (process.env.OPENAI_TEXT_MODEL?.trim() || DEFAULT_OPENAI_MODEL),
   };
 }
 
@@ -43,10 +46,10 @@ export const openaiTextAdapter: TextProviderAdapter = {
   },
 
   generateText(req: TextGenerateRequest, cred: AdapterCredential) {
-    return generateOpenAICompatibleText(resolveConfig(cred), req);
+    return generateOpenAICompatibleText(resolveConfig(cred, req.model), req);
   },
 
   streamText(req: TextGenerateRequest, cred: AdapterCredential) {
-    return streamOpenAICompatibleText(resolveConfig(cred), req);
+    return streamOpenAICompatibleText(resolveConfig(cred, req.model), req);
   },
 };

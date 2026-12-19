@@ -18,7 +18,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import type { UserSettings } from "@/lib/settings/types";
+import type { ByokKeyVault, UserSettings } from "@/lib/settings/types";
 import {
   formatElapsedSeconds,
   formatProviderName,
@@ -30,6 +30,7 @@ import type {
   DirectEnhanceUndoState,
   EnhancePreviewState,
   PendingAttachment,
+  QuotaHudResponse,
   WorkspaceJob,
   WorkspaceMediaAsset,
   WorkspaceMessage,
@@ -42,11 +43,15 @@ interface ChatPaneProps {
   messages: WorkspaceMessage[];
   loadingMessages: boolean;
   isAdmin: boolean;
+  useByok?: boolean;
   isShowcase?: boolean;
   showcaseEnabled?: boolean;
   hasAnyByokKey?: boolean;
   onSwitchToByok?: () => void;
   settings: UserSettings;
+  vault: ByokKeyVault;
+  hud: QuotaHudResponse | null;
+  onSelectModel: (patch: Partial<UserSettings>) => void;
   effectiveReducedMotion: boolean;
   nowMs: number;
   notice: WorkspaceNotice | null;
@@ -298,11 +303,15 @@ export function ChatPane({
   messages,
   loadingMessages,
   isAdmin,
+  useByok = false,
   isShowcase = false,
   showcaseEnabled = true,
   hasAnyByokKey = false,
   onSwitchToByok,
+  vault,
+  hud,
   settings,
+  onSelectModel,
   effectiveReducedMotion,
   nowMs,
   notice,
@@ -833,6 +842,11 @@ export function ChatPane({
               onInputChange={onInputChange}
               inputRef={inputRef}
               settings={settings}
+              vault={vault}
+              hud={hud}
+              isAdmin={isAdmin}
+              useByok={useByok}
+              onSelectModel={onSelectModel}
               attachment={attachment}
               uploadingAttachment={uploadingAttachment}
               onUploadFile={onUploadFile}

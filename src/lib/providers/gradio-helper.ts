@@ -5,6 +5,7 @@ import {
   readResponseBufferWithLimit,
   safeFetchMedia,
 } from "./network";
+import { ProviderError, sanitizeHfSpaceId } from "./types";
 
 const HF_AUTH_ALLOWED_HOSTS: ReadonlyArray<RegExp> = [
   /(^|\.)hf\.space$/i,
@@ -28,8 +29,19 @@ export async function connectGradioSpace(
     throw abortError();
   }
 
+  const cleanSpaceId = sanitizeHfSpaceId(spaceId);
+  if (!cleanSpaceId) {
+    throw new ProviderError({
+      provider: "hf-zerogpu",
+      code: "BAD_REQUEST",
+      status: 400,
+      message: "Invalid Hugging Face Space ID. Expected owner/space format.",
+      retryable: false,
+    });
+  }
+
   const token = toHfToken(rawToken);
-  const connectPromise = Client.connect(spaceId, token ? { token } : undefined);
+  const connectPromise = Client.connect(cleanSpaceId, token ? { token } : undefined);
   if (!signal) {
     return connectPromise;
   }

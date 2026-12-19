@@ -1,5 +1,6 @@
 import {
   ProviderError,
+  sanitizeModelId,
   type AdapterCredential,
   type TextGenerateRequest,
   type TextProviderAdapter,
@@ -51,7 +52,7 @@ export const openrouterTextAdapter: TextProviderAdapter = {
         provider: "openrouter",
         baseUrl: OPENROUTER_BASE_URL,
         apiKey: resolveKey(cred),
-        model: resolveModel(),
+        model: sanitizeModelId(req.model) ?? resolveModel(),
         extraHeaders: getExtraHeaders(),
       },
       req
@@ -64,7 +65,7 @@ export const openrouterTextAdapter: TextProviderAdapter = {
         provider: "openrouter",
         baseUrl: OPENROUTER_BASE_URL,
         apiKey: resolveKey(cred),
-        model: resolveModel(),
+        model: sanitizeModelId(req.model) ?? resolveModel(),
         extraHeaders: getExtraHeaders(),
       },
       req

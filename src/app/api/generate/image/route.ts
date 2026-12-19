@@ -22,6 +22,7 @@ interface GenerateImageBody {
   enhancedPrompt?: string | null;
   flags?: GenerationFlags;
   preferredProvider?: string | null;
+  preferredModel?: string | null;
 }
 
 export async function POST(request: Request) {
@@ -93,6 +94,7 @@ export async function POST(request: Request) {
         signal: request.signal,
       },
       preferredProvider: body.preferredProvider,
+      preferredModel: body.preferredModel,
     });
   } catch (error) {
     return handleProviderRouteError(error, [

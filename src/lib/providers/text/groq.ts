@@ -1,5 +1,6 @@
 import {
   ProviderError,
+  sanitizeModelId,
   type AdapterCredential,
   type TextGenerateRequest,
   type TextProviderAdapter,
@@ -48,7 +49,7 @@ export const groqTextAdapter: TextProviderAdapter = {
         provider: "groq",
         baseUrl: GROQ_BASE_URL,
         apiKey: resolveKey(cred),
-        model: resolveModel(Boolean(req.image)),
+        model: sanitizeModelId(req.model) ?? resolveModel(Boolean(req.image)),
       },
       req
     );
@@ -60,7 +61,7 @@ export const groqTextAdapter: TextProviderAdapter = {
         provider: "groq",
         baseUrl: GROQ_BASE_URL,
         apiKey: resolveKey(cred),
-        model: resolveModel(Boolean(req.image)),
+        model: sanitizeModelId(req.model) ?? resolveModel(Boolean(req.image)),
       },
       req
     );

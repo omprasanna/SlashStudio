@@ -7,6 +7,7 @@ import {
 import { toSafeProviderError } from "../redact";
 import {
   ProviderError,
+  sanitizeModelId,
   type AdapterCredential,
   type ImageGenerateRequest,
   type ImageGenerateResult,
@@ -33,12 +34,13 @@ export const pollinationsImageAdapter: ImageProviderAdapter = {
     cred: AdapterCredential
   ): Promise<ImageGenerateResult> {
     const apiKey = cred.apiKey ?? process.env.POLLINATIONS_API_KEY?.trim();
+    const model = sanitizeModelId(req.model) ?? POLLINATIONS_MODEL;
     const { width, height } = aspectRatioToDimensions(req.flags?.ar);
     const prompt = applyStylePreset(req.prompt, req.flags?.style);
 
     const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(
       prompt
-    )}?width=${width}&height=${height}&model=${POLLINATIONS_MODEL}&nologo=true`;
+    )}?width=${width}&height=${height}&model=${encodeURIComponent(model)}&nologo=true`;
 
     try {
       const headers: Record<string, string> = {};
@@ -84,7 +86,7 @@ export const pollinationsImageAdapter: ImageProviderAdapter = {
         width,
         height,
         provider: "pollinations",
-        model: POLLINATIONS_MODEL,
+        model,
         unitsUsed: 1,
         unitType: "requests",
       };

@@ -154,6 +154,42 @@ export class AllProvidersExhaustedError extends Error {
   }
 }
 
+const MODEL_ID_RE = /^[a-zA-Z0-9@][a-zA-Z0-9._:/@-]{0,119}$/;
+const HF_SPACE_ID_RE =
+  /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/;
+
+/**
+ * Validates and normalizes an optional model / Space ID override to prevent
+ * URL path traversal, whitespace injection, or SSRF when interpolated into API URLs.
+ */
+export function sanitizeModelId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (
+    trimmed.includes("..") ||
+    trimmed.includes("://") ||
+    /^https?:/i.test(trimmed) ||
+    !MODEL_ID_RE.test(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+/**
+ * Strictly validates a Hugging Face Space ID in `owner/space` format so
+ * `@gradio/client` can never interpret a caller-supplied override as a raw URL.
+ */
+export function sanitizeHfSpaceId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("..") || !HF_SPACE_ID_RE.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 export function normalizeProviderId(
   raw?: unknown
 ): ProviderId | "auto" | null {
@@ -193,6 +229,7 @@ export interface TextGenerateRequest {
   messages: TextMessage[];
   systemInstruction?: string;
   image?: ImageInput;
+  model?: string;
   maxOutputTokens?: number;
   temperature?: number;
   signal?: AbortSignal;
@@ -231,6 +268,7 @@ export interface TextProviderAdapter {
 export interface ImageGenerateRequest {
   prompt: string;
   flags?: GenerationFlags;
+  model?: string;
   signal?: AbortSignal;
 }
 
@@ -261,6 +299,7 @@ export interface VideoGenerateRequest {
   mode: "t2v" | "i2v";
   prompt: string;
   flags?: GenerationFlags;
+  model?: string;
   sourceImage?: ImageInput;
   signal?: AbortSignal;
   onProgress?: (update: {

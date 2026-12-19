@@ -7,6 +7,7 @@ export interface VideoJobPayload {
   enhancedPrompt?: string | null;
   flags?: GenerationFlags;
   preferredProvider?: string | null;
+  preferredModel?: string | null;
   requiresByok?: boolean;
   byokProvider?: string | null;
   retryCount?: number;
