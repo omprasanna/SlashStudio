@@ -46,6 +46,8 @@ interface WorkspaceShellProps {
   initialShowcaseMedia: WorkspaceMediaAsset[];
   initialHud: QuotaHudResponse;
   initialNowMs: number;
+  initialAnimateAsset?: WorkspaceMediaAsset | null;
+  initialDraft?: string | null;
 }
 
 interface ApiErrorPayload {
@@ -170,6 +172,8 @@ export function WorkspaceShell({
   initialShowcaseMedia,
   initialHud,
   initialNowMs,
+  initialAnimateAsset = null,
+  initialDraft = null,
 }: WorkspaceShellProps) {
   const router = useRouter();
   const {
@@ -256,9 +260,33 @@ export function WorkspaceShell({
 
   // Composer & enhance state
   const inputRef = React.useRef<HTMLTextAreaElement | null>(null);
-  const [input, setInput] = React.useState("");
+  const [input, setInput] = React.useState<string>(() => {
+    if (initialAnimateAsset) {
+      return initialDraft ? initialDraft : "/animate ";
+    }
+    return initialDraft ?? "";
+  });
   const [attachment, setAttachment] = React.useState<PendingAttachment | null>(
-    null
+    () => {
+      if (!initialAnimateAsset) return null;
+      const previewUrl =
+        initialAnimateAsset.url || initialAnimateAsset.dataUrl || "";
+      if (!previewUrl) return null;
+      const label = initialAnimateAsset.prompt
+        ? `${initialAnimateAsset.prompt.slice(0, 28).trim()}${
+            initialAnimateAsset.prompt.length > 28 ? "…" : ""
+          }`
+        : `frame-${initialAnimateAsset.id.slice(-6)}.png`;
+      return {
+        id: initialAnimateAsset.id,
+        name: label,
+        mimeType: initialAnimateAsset.mimeType,
+        previewUrl,
+        sourceAssetId: initialAnimateAsset.id,
+        sourceUploadToken: null,
+        dataUrl: initialAnimateAsset.dataUrl ?? null,
+      };
+    }
   );
   const [uploadingAttachment, setUploadingAttachment] = React.useState(false);
   const [enhancing, setEnhancing] = React.useState(false);
@@ -288,6 +316,78 @@ export function WorkspaceShell({
   const [notice, setNotice] = React.useState<WorkspaceNotice | null>(null);
   const [lightboxAsset, setLightboxAsset] =
     React.useState<WorkspaceMediaAsset | null>(null);
+  const consumedHandoffRef = React.useRef(false);
+
+  // One-shot external side effects for /gallery handoff (?animate=<id> and/or ?draft=<command>)
+  React.useEffect(() => {
+    if (consumedHandoffRef.current) return;
+    if (!initialAnimateAsset && !initialDraft) return;
+    if (!canUseInteractiveWorkspace) return;
+
+    consumedHandoffRef.current = true;
+    let cancelled = false;
+
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("animate") || url.searchParams.has("draft")) {
+        url.searchParams.delete("animate");
+        url.searchParams.delete("draft");
+        window.history.replaceState(null, "", url.pathname + url.search);
+      }
+    }
+
+    const focusRaf = requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+
+    // In BYOK mode, fetch image pixels so BYOK video providers receive dataUrl
+    if (
+      initialAnimateAsset &&
+      !initialIsAdmin &&
+      !initialAnimateAsset.dataUrl &&
+      initialAnimateAsset.url
+    ) {
+      void fetch(initialAnimateAsset.url)
+        .then((res) => (res.ok ? res.blob() : null))
+        .then((blob) => {
+          if (!blob || cancelled) return null;
+          return new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () =>
+              typeof reader.result === "string"
+                ? resolve(reader.result)
+                : reject(new Error("Invalid data URL"));
+            reader.onerror = () => reject(new Error("Read error"));
+            reader.readAsDataURL(blob);
+          });
+        })
+        .then((dataUrl) => {
+          if (!dataUrl || cancelled) return;
+          setAttachment((curr) =>
+            curr && curr.id === initialAnimateAsset.id
+              ? { ...curr, dataUrl }
+              : curr
+          );
+        })
+        .catch(() => {
+          // Non-fatal: user can still re-attach manually if fetch fails
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(focusRaf);
+    };
+  }, [
+    canUseInteractiveWorkspace,
+    initialAnimateAsset,
+    initialDraft,
+    initialIsAdmin,
+  ]);
 
   // Live clock for processing elapsed timers (1s) and video expiry badges (60s)
   const [nowMs, setNowMs] = React.useState(initialNowMs);

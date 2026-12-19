@@ -2,12 +2,12 @@ import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { db, jobs, mediaAssets, messages, threads } from "@/db";
 import { getRequestAuthContext } from "@/lib/auth";
 import { parseJobPayload } from "@/lib/jobs/types";
-import { serializeAdminAsset } from "@/lib/media/access";
+import { serializeAdminAsset, serializePublicAsset } from "@/lib/media/access";
 import {
   getPublicQuotaHudSnapshot,
   getQuotaHudSnapshot,
 } from "@/lib/providers/quota";
-import { getShowcaseData } from "@/lib/showcase/service";
+import { getShareSlugMap, getShowcaseData } from "@/lib/showcase/service";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 import type {
   QuotaHudResponse,
@@ -20,7 +20,11 @@ import type {
 export const dynamic = "force-dynamic";
 
 interface HomePageProps {
-  searchParams: Promise<{ thread?: string | string[] }>;
+  searchParams: Promise<{
+    thread?: string | string[];
+    animate?: string | string[];
+    draft?: string | string[];
+  }>;
 }
 
 function serializeWorkspaceJob(row: typeof jobs.$inferSelect): WorkspaceJob {
@@ -94,7 +98,7 @@ function getWorkspaceServerData(
       .orderBy(desc(mediaAssets.createdAt))
       .limit(24)
       .all();
-    initialAllMedia = mediaRows.map(serializeAdminAsset);
+    initialAllMedia = mediaRows.map((row) => serializeAdminAsset(row));
 
     if (
       requestedThreadId &&
@@ -166,6 +170,15 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     typeof resolvedSearchParams.thread === "string"
       ? resolvedSearchParams.thread.trim()
       : null;
+  const requestedAnimateId =
+    typeof resolvedSearchParams.animate === "string"
+      ? resolvedSearchParams.animate.trim()
+      : null;
+  const rawDraft =
+    typeof resolvedSearchParams.draft === "string"
+      ? resolvedSearchParams.draft.trim()
+      : "";
+  const initialDraft = rawDraft ? rawDraft.slice(0, 4000) : null;
 
   const hudSnapshot = auth.isAdmin
     ? getQuotaHudSnapshot()
@@ -180,6 +193,37 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     threadId: requestedThreadId,
     includeMessages: true,
   });
+
+  let initialAnimateAsset: WorkspaceMediaAsset | null = null;
+  if (requestedAnimateId) {
+    const animateRow = db
+      .select()
+      .from(mediaAssets)
+      .where(
+        and(
+          eq(mediaAssets.id, requestedAnimateId),
+          eq(mediaAssets.status, "active"),
+          inArray(mediaAssets.type, auth.isAdmin ? ["image", "upload"] : ["image"])
+        )
+      )
+      .get();
+
+    if (animateRow) {
+      if (auth.isAdmin) {
+        const shareSlug =
+          getShareSlugMap([animateRow.id]).get(animateRow.id) ?? null;
+        initialAnimateAsset = serializeAdminAsset(animateRow, { shareSlug });
+      } else if (
+        showcaseData.showcaseEnabled &&
+        animateRow.isShowcase &&
+        animateRow.type === "image"
+      ) {
+        const shareSlug =
+          getShareSlugMap([animateRow.id]).get(animateRow.id) ?? null;
+        initialAnimateAsset = serializePublicAsset(animateRow, { shareSlug });
+      }
+    }
+  }
 
   return (
     <WorkspaceShell
@@ -197,6 +241,8 @@ export default async function HomePage({ searchParams }: HomePageProps) {
       initialShowcaseMedia={showcaseData.mediaAssets}
       initialHud={initialHud}
       initialNowMs={data.initialNowMs}
+      initialAnimateAsset={initialAnimateAsset}
+      initialDraft={initialDraft}
     />
   );
 }

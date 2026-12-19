@@ -17,6 +17,7 @@ import {
   serializeAdminAsset,
 } from "@/lib/media/access";
 import { sanitizeServeMediaMimeType } from "@/lib/media/validation";
+import { getShareSlugMap } from "@/lib/showcase/service";
 
 const POSTER_MIME_TYPES: Record<string, string> = {
   ".png": "image/png",
@@ -200,7 +201,12 @@ export async function PATCH(
     return apiErrorResponse("VALIDATION_ERROR", "Expected a JSON object.", 400);
   }
 
-  const body = rawBody as { isPinned?: unknown; isShowcase?: unknown };
+  const body = rawBody as {
+    isPinned?: unknown;
+    is_pinned?: unknown;
+    isShowcase?: unknown;
+    is_showcase?: unknown;
+  };
   const updates: {
     isPinned?: boolean;
     isShowcase?: boolean;
@@ -208,27 +214,32 @@ export async function PATCH(
   } = {};
   let hasChanges = false;
 
-  if ("isPinned" in body) {
-    if (typeof body.isPinned !== "boolean") {
+  const hasIsPinned = "isPinned" in body || "is_pinned" in body;
+  if (hasIsPinned) {
+    const rawPinned = "isPinned" in body ? body.isPinned : body.is_pinned;
+    if (typeof rawPinned !== "boolean") {
       return apiErrorResponse(
         "VALIDATION_ERROR",
         "isPinned must be a boolean.",
         400
       );
     }
-    updates.isPinned = body.isPinned;
+    updates.isPinned = rawPinned;
     hasChanges = true;
   }
 
-  if ("isShowcase" in body) {
-    if (typeof body.isShowcase !== "boolean") {
+  const hasIsShowcase = "isShowcase" in body || "is_showcase" in body;
+  if (hasIsShowcase) {
+    const rawShowcase =
+      "isShowcase" in body ? body.isShowcase : body.is_showcase;
+    if (typeof rawShowcase !== "boolean") {
       return apiErrorResponse(
         "VALIDATION_ERROR",
         "isShowcase must be a boolean.",
         400
       );
     }
-    updates.isShowcase = body.isShowcase;
+    updates.isShowcase = rawShowcase;
     hasChanges = true;
   }
 
@@ -240,16 +251,13 @@ export async function PATCH(
     );
   }
 
+  const shareSlug = getShareSlugMap([id]).get(id) ?? null;
+
   if (existing.type === "video") {
     const nextIsPinned = updates.isPinned ?? existing.isPinned;
     const nextIsShowcase = updates.isShowcase ?? existing.isShowcase;
-    const shareLink = db
-      .select({ id: shareLinks.id })
-      .from(shareLinks)
-      .where(eq(shareLinks.mediaAssetId, id))
-      .get();
 
-    if (nextIsPinned || nextIsShowcase || shareLink) {
+    if (nextIsPinned || nextIsShowcase || shareSlug) {
       updates.expiresAt = null;
     } else if (existing.expiresAt === null) {
       const retentionHours = getAdminSettings().video_retention_hours;
@@ -275,7 +283,11 @@ export async function PATCH(
     .get();
 
   return NextResponse.json(
-    { asset: updated ? serializeAdminAsset(updated) : null },
+    {
+      asset: updated
+        ? serializeAdminAsset(updated, { shareSlug })
+        : null,
+    },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );
 }

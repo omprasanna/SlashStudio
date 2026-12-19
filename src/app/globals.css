@@ -341,3 +341,9 @@ dialog::backdrop {
     margin: 0;
   }
 }
+
+/* Defer layout/paint for offscreen gallery cards below the initial fold */
+.gallery-card-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 256px;
+}

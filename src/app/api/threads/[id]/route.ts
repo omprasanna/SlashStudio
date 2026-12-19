@@ -76,7 +76,7 @@ export async function GET(
       thread,
       messages: threadMessages,
       mediaAssets: auth.isAdmin
-        ? threadAssets.map(serializeAdminAsset)
+        ? threadAssets.map((asset) => serializeAdminAsset(asset))
         : threadAssets.map((asset) =>
             serializePublicAsset(asset, {
               shareSlug: shareSlugByAssetId?.get(asset.id) ?? null,

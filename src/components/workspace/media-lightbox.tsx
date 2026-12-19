@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Check, Download, Link2, Pin, Sparkles, X } from "lucide-react";
+import { Check, Download, Link2, Pin, Sparkles, Star, Trash2, X } from "lucide-react";
 import { formatProviderName } from "@/lib/workspace/byok-client";
 import type { WorkspaceMediaAsset } from "./types";
 
@@ -9,26 +9,33 @@ interface MediaLightboxProps {
   asset: WorkspaceMediaAsset | null;
   isAdmin: boolean;
   isShowcase?: boolean;
+  canAnimate?: boolean;
   videoLoop: boolean;
   onClose: () => void;
   onAnimate: (asset: WorkspaceMediaAsset) => void;
   onTogglePin: (asset: WorkspaceMediaAsset) => Promise<void>;
   onCopyShareLink: (asset: WorkspaceMediaAsset) => Promise<boolean>;
+  onToggleShowcase?: (asset: WorkspaceMediaAsset) => Promise<void>;
+  onRequestDelete?: (asset: WorkspaceMediaAsset) => void;
 }
 
 export function MediaLightbox({
   asset,
   isAdmin,
   isShowcase = false,
+  canAnimate,
   videoLoop,
   onClose,
   onAnimate,
   onTogglePin,
   onCopyShareLink,
+  onToggleShowcase,
+  onRequestDelete,
 }: MediaLightboxProps) {
   const dialogRef = React.useRef<HTMLDialogElement | null>(null);
   const titleId = React.useId();
   const [pinBusy, setPinBusy] = React.useState(false);
+  const [showcaseBusy, setShowcaseBusy] = React.useState(false);
   const [shareBusy, setShareBusy] = React.useState(false);
   const [copiedAssetId, setCopiedAssetId] = React.useState<string | null>(null);
   const shareTimerRef = React.useRef<number | null>(null);
@@ -89,6 +96,7 @@ export function MediaLightbox({
     };
   }, []);
 
+  const showAnimate = canAnimate ?? !isShowcase;
   const src = asset ? asset.url || asset.dataUrl || "" : "";
 
   const handleDownload = () => {
@@ -126,6 +134,18 @@ export function MediaLightbox({
       await onTogglePin(asset);
     } finally {
       setPinBusy(false);
+    }
+  };
+
+  const handleToggleShowcase = async () => {
+    if (!asset || !isAdmin || isShowcase || !onToggleShowcase || showcaseBusy) {
+      return;
+    }
+    setShowcaseBusy(true);
+    try {
+      await onToggleShowcase(asset);
+    } finally {
+      setShowcaseBusy(false);
     }
   };
 
@@ -197,6 +217,8 @@ export function MediaLightbox({
               <video
                 src={src}
                 poster={asset.posterUrl ?? undefined}
+                width={asset.width ?? 640}
+                height={asset.height ?? 360}
                 controls
                 playsInline
                 loop={videoLoop}
@@ -220,7 +242,7 @@ export function MediaLightbox({
             )}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                {!isShowcase && asset.type !== "video" && (
+                {showAnimate && asset.type !== "video" && (
                   <button
                     type="button"
                     onClick={() => {
@@ -255,6 +277,27 @@ export function MediaLightbox({
                   </button>
                 )}
 
+                {!isShowcase && isAdmin && onToggleShowcase && (
+                  <button
+                    type="button"
+                    disabled={showcaseBusy}
+                    onClick={() => void handleToggleShowcase()}
+                    aria-pressed={asset.isShowcase}
+                    className={`inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-medium disabled:opacity-60 ${
+                      asset.isShowcase
+                        ? "border-primary/60 bg-accent text-accent-foreground"
+                        : "border-border bg-card text-foreground hover:bg-surface-hover"
+                    }`}
+                  >
+                    <Star
+                      className="h-3.5 w-3.5"
+                      strokeWidth={1.5}
+                      fill={asset.isShowcase ? "currentColor" : "none"}
+                    />
+                    <span>{asset.isShowcase ? "In Showcase" : "Showcase"}</span>
+                  </button>
+                )}
+
                 {(isShowcase || isAdmin) && (
                   <button
                     type="button"
@@ -280,14 +323,30 @@ export function MediaLightbox({
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={handleDownload}
-                className="inline-flex items-center gap-1.5 rounded border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover"
-              >
-                <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
-                <span>Download</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="inline-flex items-center gap-1.5 rounded border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover"
+                >
+                  <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>Download</span>
+                </button>
+                {!isShowcase && isAdmin && onRequestDelete && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = asset;
+                      dialogRef.current?.close();
+                      onRequestDelete(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    <span>Delete</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </>

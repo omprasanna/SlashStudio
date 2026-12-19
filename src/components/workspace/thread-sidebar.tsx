@@ -410,7 +410,6 @@ export function ThreadSidebar({
       <div className="mt-3 flex flex-col gap-1 border-t border-border pt-3">
         <Link
           href="/gallery"
-          prefetch={false}
           className="flex items-center gap-2 rounded px-2 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
         >
           <Images className="h-4 w-4" strokeWidth={1.5} />

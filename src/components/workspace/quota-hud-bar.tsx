@@ -460,7 +460,6 @@ export function QuotaHudBar({
 
         <Link
           href="/gallery"
-          prefetch={false}
           aria-label="Media Library"
           title="Media Library"
           className="inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

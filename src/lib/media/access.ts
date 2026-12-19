@@ -45,14 +45,26 @@ export function mediaAssetUrl(id: string): string {
 export type AdminMediaAsset = MediaAsset & {
   url: string;
   posterUrl: string | null;
+  shareSlug: string | null;
+  shareUrl: string | null;
 };
 
-export function serializeAdminAsset(asset: MediaAsset): AdminMediaAsset {
+export interface SerializeAdminAssetOptions {
+  shareSlug?: string | null;
+}
+
+export function serializeAdminAsset(
+  asset: MediaAsset,
+  options?: SerializeAdminAssetOptions
+): AdminMediaAsset {
   const url = mediaAssetUrl(asset.id);
+  const shareSlug = options?.shareSlug ?? null;
   return {
     ...asset,
     url,
     posterUrl: asset.posterPath ? `${url}?poster=1` : null,
+    shareSlug,
+    shareUrl: shareSlug ? `/s/${shareSlug}` : null,
   };
 }
 
