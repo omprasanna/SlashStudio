@@ -2,25 +2,30 @@ import { asc, desc, inArray } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db, jobs } from "@/db";
 import { requireAdminResponse } from "@/lib/auth";
+import { parseJobPayload } from "@/lib/jobs/types";
 
-const jobListColumns = {
-  id: jobs.id,
-  threadId: jobs.threadId,
-  messageId: jobs.messageId,
-  mediaAssetId: jobs.mediaAssetId,
-  sourceAssetId: jobs.sourceAssetId,
-  jobType: jobs.jobType,
-  status: jobs.status,
-  providerUsed: jobs.providerUsed,
-  modelUsed: jobs.modelUsed,
-  queuePosition: jobs.queuePosition,
-  progressMessage: jobs.progressMessage,
-  errorMessage: jobs.errorMessage,
-  startedAt: jobs.startedAt,
-  completedAt: jobs.completedAt,
-  createdAt: jobs.createdAt,
-  updatedAt: jobs.updatedAt,
-};
+function serializeJobListRow(row: typeof jobs.$inferSelect) {
+  const payload = parseJobPayload(row.payloadJson);
+  return {
+    id: row.id,
+    threadId: row.threadId,
+    messageId: row.messageId,
+    mediaAssetId: row.mediaAssetId,
+    sourceAssetId: row.sourceAssetId,
+    jobType: row.jobType,
+    status: row.status,
+    providerUsed: row.providerUsed,
+    modelUsed: row.modelUsed,
+    queuePosition: row.queuePosition,
+    progressMessage: row.progressMessage,
+    errorMessage: row.errorMessage,
+    startedAt: row.startedAt,
+    completedAt: row.completedAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    promptLabel: payload?.prompt ?? null,
+  };
+}
 
 export async function GET(request: Request) {
   const auth = await requireAdminResponse(request);
@@ -29,19 +34,21 @@ export async function GET(request: Request) {
   }
 
   const activeJobs = db
-    .select(jobListColumns)
+    .select()
     .from(jobs)
     .where(inArray(jobs.status, ["queued", "processing"]))
     .orderBy(asc(jobs.createdAt), asc(jobs.id))
-    .all();
+    .all()
+    .map(serializeJobListRow);
 
   const recentJobs = db
-    .select(jobListColumns)
+    .select()
     .from(jobs)
     .where(inArray(jobs.status, ["ready", "failed", "cancelled"]))
     .orderBy(desc(jobs.updatedAt), desc(jobs.createdAt))
     .limit(20)
-    .all();
+    .all()
+    .map(serializeJobListRow);
 
   return NextResponse.json(
     {

@@ -283,3 +283,56 @@
   mask-image: radial-gradient(circle at center, rgba(0, 0, 0, 0.85) 0%, transparent 65%);
   -webkit-mask-image: radial-gradient(circle at center, rgba(0, 0, 0, 0.85) 0%, transparent 65%);
 }
+
+@keyframes progress-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.65;
+  }
+}
+
+.animate-progress-pulse {
+  animation: progress-pulse 1.8s ease-in-out infinite;
+}
+
+/* Native modal dialog scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(11, 12, 14, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+/* Hide popover by default in older browsers without native :popover-open unless React fallback is open */
+@supports not selector(:popover-open) {
+  [popover].hud-anchored-popover:not([data-fallback-open="true"]) {
+    display: none;
+  }
+}
+
+/* Viewport-aware Quota HUD popover positioning with safe fallback */
+@supports (position-area: block-end) {
+  [popover].hud-anchored-popover {
+    inset: auto;
+    margin: 0;
+    margin-block-start: 8px;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  [popover].hud-anchored-popover {
+    position: fixed;
+    top: 52px;
+    left: 50%;
+    transform: translateX(-50%);
+    margin: 0;
+  }
+}
