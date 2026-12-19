@@ -3,7 +3,11 @@ import { db, jobs, mediaAssets, messages, threads } from "@/db";
 import { getRequestAuthContext } from "@/lib/auth";
 import { parseJobPayload } from "@/lib/jobs/types";
 import { serializeAdminAsset } from "@/lib/media/access";
-import { getQuotaHudSnapshot } from "@/lib/providers/quota";
+import {
+  getPublicQuotaHudSnapshot,
+  getQuotaHudSnapshot,
+} from "@/lib/providers/quota";
+import { getShowcaseData } from "@/lib/showcase/service";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 import type {
   QuotaHudResponse,
@@ -163,13 +167,19 @@ export default async function HomePage({ searchParams }: HomePageProps) {
       ? resolvedSearchParams.thread.trim()
       : null;
 
-  const hudSnapshot = getQuotaHudSnapshot();
+  const hudSnapshot = auth.isAdmin
+    ? getQuotaHudSnapshot()
+    : getPublicQuotaHudSnapshot();
   const initialHud: QuotaHudResponse = {
     mode: auth.isAdmin ? "admin" : auth.mode,
     ...hudSnapshot,
   };
 
   const data = getWorkspaceServerData(auth.isAdmin, requestedThreadId);
+  const showcaseData = getShowcaseData({
+    threadId: requestedThreadId,
+    includeMessages: true,
+  });
 
   return (
     <WorkspaceShell
@@ -180,6 +190,11 @@ export default async function HomePage({ searchParams }: HomePageProps) {
       initialActiveJobs={data.initialActiveJobs}
       initialRecentJobs={data.initialRecentJobs}
       initialAllMedia={data.initialAllMedia}
+      initialShowcaseEnabled={showcaseData.showcaseEnabled}
+      initialShowcaseThreads={showcaseData.threads}
+      initialShowcaseActiveThreadId={showcaseData.activeThreadId}
+      initialShowcaseMessages={showcaseData.messages}
+      initialShowcaseMedia={showcaseData.mediaAssets}
       initialHud={initialHud}
       initialNowMs={data.initialNowMs}
     />

@@ -58,6 +58,9 @@ export function serializeAdminAsset(asset: MediaAsset): AdminMediaAsset {
 
 export interface PublicMediaAsset {
   id: string;
+  threadId: string | null;
+  messageId: string | null;
+  sourceAssetId: null;
   type: MediaAsset["type"];
   mimeType: string;
   fileSizeBytes: number;
@@ -70,15 +73,31 @@ export interface PublicMediaAsset {
   modelUsed: string | null;
   isPinned: boolean;
   isShowcase: boolean;
+  status: "active";
   expiresAt: number | null;
   createdAt: number;
   url: string;
   posterUrl: string | null;
+  shareSlug: string | null;
+  shareUrl: string | null;
 }
 
-export function serializePublicAsset(asset: MediaAsset): PublicMediaAsset {
+export interface SerializePublicAssetOptions {
+  shareSlug?: string | null;
+  publicThreadId?: string | null;
+  publicMessageId?: string | null;
+}
+
+export function serializePublicAsset(
+  asset: MediaAsset,
+  options?: SerializePublicAssetOptions
+): PublicMediaAsset {
+  const shareSlug = options?.shareSlug ?? null;
   return {
     id: asset.id,
+    threadId: options?.publicThreadId ?? null,
+    messageId: options?.publicMessageId ?? null,
+    sourceAssetId: null,
     type: asset.type,
     mimeType: asset.mimeType,
     fileSizeBytes: asset.fileSizeBytes,
@@ -91,9 +110,12 @@ export function serializePublicAsset(asset: MediaAsset): PublicMediaAsset {
     modelUsed: asset.modelUsed,
     isPinned: asset.isPinned,
     isShowcase: asset.isShowcase,
+    status: "active",
     expiresAt: asset.expiresAt,
     createdAt: asset.createdAt,
     url: mediaAssetUrl(asset.id),
     posterUrl: asset.posterPath ? `${mediaAssetUrl(asset.id)}?poster=1` : null,
+    shareSlug,
+    shareUrl: shareSlug ? `/s/${shareSlug}` : null,
   };
 }

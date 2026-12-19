@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import {
   Check,
+  Film,
   Images,
   KeyRound,
   LogIn,
@@ -23,6 +24,7 @@ interface ThreadSidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   isAdmin: boolean;
+  isShowcase?: boolean;
   density: LayoutDensity;
   threads: WorkspaceThread[];
   activeThreadId: string | null;
@@ -39,6 +41,7 @@ export function ThreadSidebar({
   mobileOpen,
   onCloseMobile,
   isAdmin,
+  isShowcase = false,
   density,
   threads,
   activeThreadId,
@@ -117,34 +120,97 @@ export function ThreadSidebar({
       }`}
     >
       <div className="flex min-h-0 flex-1 flex-col gap-3">
-        {/* + New Chat Button */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              onNewChat();
-              onCloseMobile();
-            }}
-            className={`inline-flex flex-1 items-center justify-center gap-2 rounded border border-border bg-card text-card-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-              compact ? "px-2.5 py-1.5 text-[12px]" : "px-3 py-2 text-[13px]"
-            } font-medium`}
-          >
-            <Plus className="h-4 w-4 text-muted-foreground" strokeWidth={1.5} />
-            <span>New Chat</span>
-          </button>
+        {/* + New Chat Button (hidden in Read-Only Showcase Mode) */}
+        {!isShowcase ? (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onNewChat();
+                onCloseMobile();
+              }}
+              className={`inline-flex flex-1 items-center justify-center gap-2 rounded border border-border bg-card text-card-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                compact ? "px-2.5 py-1.5 text-[12px]" : "px-3 py-2 text-[13px]"
+              } font-medium`}
+            >
+              <Plus className="h-4 w-4 text-muted-foreground" strokeWidth={1.5} />
+              <span>New Chat</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={onCloseMobile}
-            aria-label="Close sidebar"
-            className="inline-flex h-8 w-8 items-center justify-center rounded border border-border bg-card text-muted-foreground hover:text-foreground lg:hidden"
-          >
-            <X className="h-4 w-4" strokeWidth={1.5} />
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Close sidebar"
+              className="inline-flex h-8 w-8 items-center justify-center rounded border border-border bg-card text-muted-foreground hover:text-foreground lg:hidden"
+            >
+              <X className="h-4 w-4" strokeWidth={1.5} />
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between px-2 pt-1">
+            <span className="text-[12px] font-medium text-muted-foreground">
+              Curated Showcase
+            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
+                {threads.length}
+              </span>
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                aria-label="Close sidebar"
+                className="inline-flex h-7 w-7 items-center justify-center rounded border border-border bg-card text-muted-foreground hover:text-foreground lg:hidden"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+              </button>
+            </div>
+          </div>
+        )}
 
-        {/* Thread History or BYOK Ephemeral Info */}
-        {isAdmin ? (
+        {/* Thread History (Showcase / Admin) or BYOK Ephemeral Info */}
+        {isShowcase ? (
+          <nav
+            aria-label="Curated showcase threads"
+            className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-0.5"
+          >
+            {threads.length === 0 ? (
+              <p className="px-2 py-3 text-xs text-muted-foreground">
+                No curated threads published yet.
+              </p>
+            ) : (
+              threads.map((thread) => {
+                const isActive = thread.id === activeThreadId;
+                return (
+                  <button
+                    key={thread.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectThread(thread.id);
+                      onCloseMobile();
+                    }}
+                    title={thread.title}
+                    className={`flex w-full items-center justify-between gap-2 rounded border text-left transition-colors ${
+                      isActive
+                        ? "border-border bg-surface-hover text-foreground"
+                        : "border-transparent text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                    } ${compact ? "px-2 py-1" : "px-2 py-1.5"}`}
+                  >
+                    <span className="min-w-0 flex-1 truncate text-[13px]">
+                      {thread.title}
+                    </span>
+                    {isActive && (
+                      <Film
+                        className="h-3.5 w-3.5 shrink-0 text-primary"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </nav>
+        ) : isAdmin ? (
           <nav
             aria-label="Chat history"
             className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-0.5"
@@ -350,30 +416,53 @@ export function ThreadSidebar({
           <Images className="h-4 w-4" strokeWidth={1.5} />
           <span>Media Gallery</span>
         </Link>
-        <Link
-          href="/settings"
-          className="flex items-center gap-2 rounded px-2 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-        >
-          <Settings className="h-4 w-4" strokeWidth={1.5} />
-          <span>Settings</span>
-        </Link>
-        {isAdmin && onSignOut ? (
-          <button
-            type="button"
-            onClick={() => void onSignOut()}
-            className="flex items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-          >
-            <LogOut className="h-4 w-4" strokeWidth={1.5} />
-            <span>Sign Out</span>
-          </button>
+        {isShowcase ? (
+          <>
+            <Link
+              href="/settings?tab=providers"
+              className="flex items-center gap-2 rounded px-2 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            >
+              <KeyRound className="h-4 w-4" strokeWidth={1.5} />
+              <span>Configure BYOK</span>
+            </Link>
+            {!isAdmin && (
+              <Link
+                href="/login"
+                className="flex items-center gap-2 rounded px-2 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+              >
+                <LogIn className="h-4 w-4" strokeWidth={1.5} />
+                <span>Admin Login</span>
+              </Link>
+            )}
+          </>
         ) : (
-          <Link
-            href="/login"
-            className="flex items-center gap-2 rounded px-2 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-          >
-            <LogIn className="h-4 w-4" strokeWidth={1.5} />
-            <span>Admin Login</span>
-          </Link>
+          <>
+            <Link
+              href="/settings"
+              className="flex items-center gap-2 rounded px-2 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            >
+              <Settings className="h-4 w-4" strokeWidth={1.5} />
+              <span>Settings</span>
+            </Link>
+            {isAdmin && onSignOut ? (
+              <button
+                type="button"
+                onClick={() => void onSignOut()}
+                className="flex items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+              >
+                <LogOut className="h-4 w-4" strokeWidth={1.5} />
+                <span>Sign Out</span>
+              </button>
+            ) : (
+              <Link
+                href="/login"
+                className="flex items-center gap-2 rounded px-2 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+              >
+                <LogIn className="h-4 w-4" strokeWidth={1.5} />
+                <span>Admin Login</span>
+              </Link>
+            )}
+          </>
         )}
       </div>
     </aside>
@@ -386,11 +475,11 @@ export function ThreadSidebar({
         <div className="hidden h-full shrink-0 lg:flex">{sidebarContent}</div>
       )}
 
-      {/* Mobile / tablet drawer overlay */}
+      {/* Mobile / tablet drawer overlay (inset-0 adapts to banner height) */}
       {mobileOpen && (
-        <div className="fixed inset-0 top-11 z-40 flex lg:hidden">
+        <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
-            className="fixed inset-0 top-11 bg-black/60 backdrop-blur-[1px]"
+            className="fixed inset-0 bg-black/60 backdrop-blur-[1px]"
             onClick={onCloseMobile}
             aria-hidden="true"
           />

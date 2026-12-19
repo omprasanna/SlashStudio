@@ -22,6 +22,7 @@ interface MediaCardProps {
   asset: WorkspaceMediaAsset;
   flagsJson?: string | null;
   isAdmin: boolean;
+  isShowcase?: boolean;
   settings: UserSettings;
   effectiveReducedMotion: boolean;
   nowMs: number;
@@ -49,6 +50,7 @@ export function MediaCard({
   asset,
   flagsJson,
   isAdmin,
+  isShowcase = false,
   settings,
   effectiveReducedMotion,
   nowMs,
@@ -99,7 +101,7 @@ export function MediaCard({
   ].filter(Boolean);
 
   const handlePinClick = async () => {
-    if (!isAdmin || pinBusy) return;
+    if (!isAdmin || isShowcase || pinBusy) return;
     setPinBusy(true);
     try {
       await onTogglePin(asset);
@@ -109,7 +111,7 @@ export function MediaCard({
   };
 
   const handleShareClick = async () => {
-    if (!isAdmin || shareBusy) return;
+    if ((!isAdmin && !isShowcase) || shareBusy) return;
     setShareBusy(true);
     try {
       const copied = await onCopyShareLink(asset);
@@ -269,7 +271,7 @@ export function MediaCard({
       {/* Action Footer matching Stitch design */}
       <footer className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
         <div className="flex flex-wrap items-center gap-1.5">
-          {!isVideo && (
+          {!isShowcase && !isVideo && (
             <button
               type="button"
               onClick={() => onAnimate(asset)}
@@ -280,7 +282,7 @@ export function MediaCard({
             </button>
           )}
 
-          {isAdmin && (
+          {!isShowcase && isAdmin && (
             <button
               type="button"
               disabled={pinBusy}
@@ -306,14 +308,14 @@ export function MediaCard({
             </button>
           )}
 
-          {isAdmin && (
+          {(isShowcase || isAdmin) && (
             <button
               type="button"
               disabled={shareBusy}
               onClick={() => void handleShareClick()}
               aria-label="Copy share link"
               title={shareCopied ? "Share link copied!" : "Copy Share Link"}
-              className={`inline-flex h-8 items-center justify-center gap-1 rounded border px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              className={`inline-flex h-8 items-center justify-center gap-1.5 rounded border px-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 shareCopied
                   ? "border-status-ready/60 bg-panel text-status-ready"
                   : "border-border bg-panel text-muted-foreground hover:bg-surface-hover hover:text-foreground"
@@ -325,7 +327,14 @@ export function MediaCard({
                   <span className="text-[11px] font-medium">Copied</span>
                 </>
               ) : (
-                <Link2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <>
+                  <Link2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  {isShowcase && (
+                    <span className="text-[12px] font-medium">
+                      Copy Share Link
+                    </span>
+                  )}
+                </>
               )}
             </button>
           )}
@@ -335,9 +344,21 @@ export function MediaCard({
             onClick={handleDownload}
             aria-label={isVideo ? "Download video" : "Download image"}
             title="Download"
-            className="inline-flex h-8 w-8 items-center justify-center rounded border border-border bg-panel text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded border border-border bg-panel px-2 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+            {isShowcase && (
+              <span className="text-[12px] font-medium">
+                {(() => {
+                  if (!isVideo) return "Download";
+                  const normalizedMime =
+                    asset.mimeType.toLowerCase().split(";")[0]?.trim() ?? "";
+                  if (normalizedMime === "video/webm") return "Download WebM";
+                  if (normalizedMime === "video/quicktime") return "Download MOV";
+                  return "Download MP4";
+                })()}
+              </span>
+            )}
           </button>
         </div>
 

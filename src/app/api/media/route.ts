@@ -3,6 +3,7 @@ import {
   count,
   desc,
   eq,
+  inArray,
   isNotNull,
   ne,
   notExists,
@@ -10,10 +11,11 @@ import {
   sql,
 } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { db, mediaAssets, shareLinks } from "@/db";
+import { db, mediaAssets, shareLinks, threads } from "@/db";
 import { getAdminSettings } from "@/lib/admin/settings";
 import { getRequestAuthContext } from "@/lib/auth";
 import { serializeAdminAsset, serializePublicAsset } from "@/lib/media/access";
+import { getShareSlugMap } from "@/lib/showcase/service";
 
 const DEFAULT_PAGE_SIZE = 24;
 const MAX_PAGE = 1_000_000_000;
@@ -49,6 +51,7 @@ export async function GET(request: Request) {
 
   if (!auth.isAdmin) {
     conditions.push(eq(mediaAssets.isShowcase, true));
+    conditions.push(inArray(mediaAssets.type, ["image", "video"]));
   }
 
   if (typeParam !== "all") {
@@ -82,6 +85,19 @@ export async function GET(request: Request) {
   }
 
   if (threadId) {
+    if (!auth.isAdmin) {
+      const publicThread = db
+        .select({ id: threads.id })
+        .from(threads)
+        .where(and(eq(threads.id, threadId), eq(threads.isShowcase, true)))
+        .get();
+      if (!publicThread) {
+        return NextResponse.json(
+          { assets: [], page, pageSize, total: 0 },
+          { status: 200, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+    }
     conditions.push(eq(mediaAssets.threadId, threadId));
   }
 
@@ -111,11 +127,51 @@ export async function GET(request: Request) {
     .offset(start)
     .all();
 
+  let shareSlugByAssetId: Map<string, string> | null = null;
+  let showcaseThreadIds: Set<string> | null = null;
+
+  if (!auth.isAdmin && pageRows.length > 0) {
+    shareSlugByAssetId = getShareSlugMap(pageRows.map((a) => a.id));
+    const candidateThreadIds = Array.from(
+      new Set(
+        pageRows
+          .map((a) => a.threadId)
+          .filter((tid): tid is string => Boolean(tid))
+      )
+    );
+    if (candidateThreadIds.length > 0) {
+      const rows = db
+        .select({ id: threads.id })
+        .from(threads)
+        .where(
+          and(
+            inArray(threads.id, candidateThreadIds),
+            eq(threads.isShowcase, true)
+          )
+        )
+        .all();
+      showcaseThreadIds = new Set(rows.map((r) => r.id));
+    } else {
+      showcaseThreadIds = new Set();
+    }
+  }
+
   return NextResponse.json(
     {
-      assets: pageRows.map((asset) =>
-        auth.isAdmin ? serializeAdminAsset(asset) : serializePublicAsset(asset)
-      ),
+      assets: pageRows.map((asset) => {
+        if (auth.isAdmin) {
+          return serializeAdminAsset(asset);
+        }
+        const publicThreadId =
+          asset.threadId && showcaseThreadIds?.has(asset.threadId)
+            ? asset.threadId
+            : null;
+        return serializePublicAsset(asset, {
+          shareSlug: shareSlugByAssetId?.get(asset.id) ?? null,
+          publicThreadId,
+          publicMessageId: publicThreadId ? asset.messageId : null,
+        });
+      }),
       page,
       pageSize,
       total,

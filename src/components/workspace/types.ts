@@ -24,6 +24,9 @@ export interface WorkspaceMediaAsset {
   createdAt: number;
   url?: string;
   posterUrl?: string | null;
+  /** Present when an Admin-created public share link exists (/s/[slug]). */
+  shareSlug?: string | null;
+  shareUrl?: string | null;
   /** Present for ephemeral Browser BYOK assets (never persisted to SQLite). */
   dataUrl?: string;
 }

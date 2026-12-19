@@ -3,13 +3,16 @@
 import * as React from "react";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   ExternalLink,
+  Eye,
   Film,
   Images,
+  Link2,
   Pin,
   RotateCcw,
   Sparkles,
@@ -37,11 +40,13 @@ interface RightSplitPaneProps {
   recentJobs: WorkspaceJob[];
   sseConnected: boolean;
   isAdmin: boolean;
+  isShowcase?: boolean;
   settings: UserSettings;
   effectiveReducedMotion: boolean;
   nowMs: number;
   onAnimateAsset: (asset: WorkspaceMediaAsset) => void;
   onTogglePin: (asset: WorkspaceMediaAsset) => Promise<void>;
+  onCopyShareLink?: (asset: WorkspaceMediaAsset) => Promise<boolean>;
   onOpenLightbox: (asset: WorkspaceMediaAsset) => void;
   onCancelJob: (jobId: string) => Promise<void>;
   onRetryJob: (jobId: string) => Promise<void>;
@@ -62,29 +67,45 @@ function getAspectLabel(asset: WorkspaceMediaAsset): string {
 function GalleryTile({
   asset,
   isAdmin,
+  isShowcase = false,
   settings,
   effectiveReducedMotion,
   nowMs,
   onAnimateAsset,
   onTogglePin,
+  onCopyShareLink,
   onOpenLightbox,
 }: {
   asset: WorkspaceMediaAsset;
   isAdmin: boolean;
+  isShowcase?: boolean;
   settings: UserSettings;
   effectiveReducedMotion: boolean;
   nowMs: number;
   onAnimateAsset: (asset: WorkspaceMediaAsset) => void;
   onTogglePin: (asset: WorkspaceMediaAsset) => Promise<void>;
+  onCopyShareLink?: (asset: WorkspaceMediaAsset) => Promise<boolean>;
   onOpenLightbox: (asset: WorkspaceMediaAsset) => void;
 }) {
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const [pinBusy, setPinBusy] = React.useState(false);
+  const [shareBusy, setShareBusy] = React.useState(false);
+  const [shareCopied, setShareCopied] = React.useState(false);
+  const shareTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (shareTimerRef.current !== null) {
+        window.clearTimeout(shareTimerRef.current);
+      }
+    };
+  }, []);
 
   const src = asset.url || asset.dataUrl || "";
   const isVideo = asset.type === "video";
   const isExpired = asset.status === "expired";
   const expiryText =
+    !isShowcase &&
     isVideo &&
     !isExpired &&
     !asset.isPinned &&
@@ -102,12 +123,33 @@ function GalleryTile({
 
   const handlePin = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!isAdmin || pinBusy || isExpired) return;
+    if (!isAdmin || isShowcase || pinBusy || isExpired) return;
     setPinBusy(true);
     try {
       await onTogglePin(asset);
     } finally {
       setPinBusy(false);
+    }
+  };
+
+  const handleShare = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!onCopyShareLink || shareBusy) return;
+    setShareBusy(true);
+    try {
+      const ok = await onCopyShareLink(asset);
+      if (ok) {
+        if (shareTimerRef.current !== null) {
+          window.clearTimeout(shareTimerRef.current);
+        }
+        setShareCopied(true);
+        shareTimerRef.current = window.setTimeout(() => {
+          shareTimerRef.current = null;
+          setShareCopied(false);
+        }, 1800);
+      }
+    } finally {
+      setShareBusy(false);
     }
   };
 
@@ -180,8 +222,8 @@ function GalleryTile({
         </span>
       )}
 
-      {/* Top-right Pin Toggle */}
-      {isAdmin && !isExpired && (
+      {/* Top-right Pin Toggle (hidden in Showcase Mode) */}
+      {!isShowcase && isAdmin && !isExpired && (
         <button
           type="button"
           disabled={pinBusy}
@@ -203,13 +245,45 @@ function GalleryTile({
         </button>
       )}
 
-      {/* Footer row matching Stitch lines 405-411 */}
+      {/* Footer row */}
       <div className="flex items-center justify-between gap-1 border-t border-border bg-card px-2 py-1.5">
         <span className="truncate font-mono text-[10.5px] text-muted-foreground">
-          {getAspectLabel(asset)} • {isVideo ? "VID" : "IMG"}
+          {isShowcase
+            ? `${isVideo ? "VID" : "IMG"} • ${getAspectLabel(asset)}`
+            : `${getAspectLabel(asset)} • ${isVideo ? "VID" : "IMG"}`}
         </span>
 
-        {isVideo ? (
+        {isShowcase ? (
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => onOpenLightbox(asset)}
+              aria-label="View asset"
+              title="View"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            >
+              <Eye className="h-3.5 w-3.5" strokeWidth={1.5} />
+            </button>
+            <button
+              type="button"
+              disabled={shareBusy}
+              onClick={(e) => void handleShare(e)}
+              aria-label="Copy Share Link"
+              title={shareCopied ? "Copied!" : "Copy Share Link"}
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-[5px] transition-colors hover:bg-surface-hover disabled:opacity-50 ${
+                shareCopied
+                  ? "text-status-ready"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {shareCopied ? (
+                <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
+              ) : (
+                <Link2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              )}
+            </button>
+          </div>
+        ) : isVideo ? (
           <Film
             className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
             strokeWidth={1.5}
@@ -384,11 +458,13 @@ export function RightSplitPane({
   recentJobs,
   sseConnected,
   isAdmin,
+  isShowcase = false,
   settings,
   effectiveReducedMotion,
   nowMs,
   onAnimateAsset,
   onTogglePin,
+  onCopyShareLink,
   onOpenLightbox,
   onCancelJob,
   onRetryJob,
@@ -421,82 +497,103 @@ export function RightSplitPane({
 
   const panelBody = (
     <aside
-      aria-label="Live gallery and job queue"
+      aria-label={isShowcase ? "Showcase Gallery" : "Live gallery and job queue"}
       className={`flex h-full shrink-0 flex-col justify-between border-l border-border bg-panel ${desktopWidthClass}`}
     >
-      {/* Top 2-Tab Header */}
+      {/* Top Header: Showcase Gallery OR 2-Tab Live Gallery + Job Queue */}
       <div className="flex min-h-0 flex-1 flex-col">
-        <div
-          className="flex items-center justify-between border-b border-border px-3 pt-2"
-          role="tablist"
-          aria-label="Split pane views"
-        >
-          <div className="flex items-center gap-4">
-            <button
-              id={galleryTabId}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "gallery"}
-              aria-controls={galleryPanelId}
-              onClick={() => onTabChange("gallery")}
-              className={`border-b-2 pb-2 text-[13px] font-medium transition-colors ${
-                activeTab === "gallery"
-                  ? "border-primary text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Live Gallery ({galleryAssets.length})
-            </button>
+        {isShowcase ? (
+          <div className="flex items-center justify-between border-b border-border px-3 py-2.5">
+            <span className="text-[13px] font-medium text-foreground">
+              Showcase Gallery ({galleryAssets.length})
+            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[11px] text-muted-foreground">
+                Curated
+              </span>
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                aria-label="Close showcase gallery"
+                className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-surface-hover hover:text-foreground lg:hidden"
+              >
+                <X className="h-4 w-4" strokeWidth={1.5} />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div
+            className="flex items-center justify-between border-b border-border px-3 pt-2"
+            role="tablist"
+            aria-label="Split pane views"
+          >
+            <div className="flex items-center gap-4">
+              <button
+                id={galleryTabId}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "gallery"}
+                aria-controls={galleryPanelId}
+                onClick={() => onTabChange("gallery")}
+                className={`border-b-2 pb-2 text-[13px] font-medium transition-colors ${
+                  activeTab === "gallery"
+                    ? "border-primary text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Live Gallery ({galleryAssets.length})
+              </button>
+
+              <button
+                id={queueTabId}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "queue"}
+                aria-controls={queuePanelId}
+                onClick={() => onTabChange("queue")}
+                className={`inline-flex items-center gap-1.5 border-b-2 pb-2 text-[13px] font-medium transition-colors ${
+                  activeTab === "queue"
+                    ? "border-primary text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    activeJobs.length > 0
+                      ? "bg-status-ready"
+                      : sseConnected
+                        ? "bg-muted-foreground/60"
+                        : "bg-status-warning"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>Job Queue ({activeJobs.length})</span>
+              </button>
+            </div>
 
             <button
-              id={queueTabId}
               type="button"
-              role="tab"
-              aria-selected={activeTab === "queue"}
-              aria-controls={queuePanelId}
-              onClick={() => onTabChange("queue")}
-              className={`inline-flex items-center gap-1.5 border-b-2 pb-2 text-[13px] font-medium transition-colors ${
-                activeTab === "queue"
-                  ? "border-primary text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground"
-              }`}
+              onClick={onCloseMobile}
+              aria-label="Close split panel"
+              className="mb-1.5 inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-surface-hover hover:text-foreground lg:hidden"
             >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  activeJobs.length > 0
-                    ? "bg-status-ready"
-                    : sseConnected
-                      ? "bg-muted-foreground/60"
-                      : "bg-status-warning"
-                }`}
-                aria-hidden="true"
-              />
-              <span>Job Queue ({activeJobs.length})</span>
+              <X className="h-4 w-4" strokeWidth={1.5} />
             </button>
           </div>
+        )}
 
-          <button
-            type="button"
-            onClick={onCloseMobile}
-            aria-label="Close split panel"
-            className="mb-1.5 inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-surface-hover hover:text-foreground lg:hidden"
-          >
-            <X className="h-4 w-4" strokeWidth={1.5} />
-          </button>
-        </div>
-
-        {/* Tab 1: Live Gallery */}
-        {activeTab === "gallery" ? (
+        {/* Tab 1: Live Gallery / Curated Showcase Gallery */}
+        {isShowcase || activeTab === "gallery" ? (
           <div
             id={galleryPanelId}
-            role="tabpanel"
-            aria-labelledby={galleryTabId}
+            role={isShowcase ? undefined : "tabpanel"}
+            aria-labelledby={isShowcase ? undefined : galleryTabId}
             className={`flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto ${
               compact ? "p-2.5" : "p-3"
             }`}
           >
-            {/* Filter toggle: This Chat vs All Media */}
-            {isAdmin && (
+            {/* Filter toggle: This Chat vs All Media (Admin only) */}
+            {!isShowcase && isAdmin && (
               <div className="inline-flex self-start rounded border border-border bg-background p-0.5">
                 <button
                   type="button"
@@ -541,15 +638,19 @@ export function RightSplitPane({
                   strokeWidth={1.5}
                 />
                 <p className="text-xs font-medium text-foreground">
-                  {galleryScope === "chat"
-                    ? "No media in this chat yet"
-                    : "No media generated yet"}
+                  {isShowcase
+                    ? "No curated showcase media yet"
+                    : galleryScope === "chat"
+                      ? "No media in this chat yet"
+                      : "No media generated yet"}
                 </p>
-                <p className="text-[11px] text-muted-foreground">
-                  Run <code className="font-mono text-foreground">/imagine</code>{" "}
-                  or <code className="font-mono text-foreground">/video</code> to
-                  populate this grid.
-                </p>
+                {!isShowcase && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Run <code className="font-mono text-foreground">/imagine</code>{" "}
+                    or <code className="font-mono text-foreground">/video</code> to
+                    populate this grid.
+                  </p>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-2">
@@ -558,11 +659,13 @@ export function RightSplitPane({
                     key={asset.id}
                     asset={asset}
                     isAdmin={isAdmin}
+                    isShowcase={isShowcase}
                     settings={settings}
                     effectiveReducedMotion={effectiveReducedMotion}
                     nowMs={nowMs}
                     onAnimateAsset={onAnimateAsset}
                     onTogglePin={onTogglePin}
+                    onCopyShareLink={onCopyShareLink}
                     onOpenLightbox={onOpenLightbox}
                   />
                 ))}
@@ -658,8 +761,8 @@ export function RightSplitPane({
         )}
       </div>
 
-      {/* Bottom Docked Collapsible Section: Async Job Queue (matches Stitch lines 456-490) */}
-      {activeTab === "gallery" && (
+      {/* Bottom Docked Collapsible Section: Async Job Queue (Admin/BYOK only) */}
+      {!isShowcase && activeTab === "gallery" && (
         <section
           aria-label="Async Job Queue"
           className="shrink-0 border-t border-border bg-panel p-3"
@@ -764,11 +867,11 @@ export function RightSplitPane({
         <div className="hidden h-full shrink-0 lg:flex">{panelBody}</div>
       )}
 
-      {/* Mobile / tablet slide-over panel */}
+      {/* Mobile / tablet slide-over panel (inset-0 adapts to banner height) */}
       {mobileOpen && (
-        <div className="fixed inset-0 top-11 z-40 flex justify-end lg:hidden">
+        <div className="fixed inset-0 z-50 flex justify-end lg:hidden">
           <div
-            className="fixed inset-0 top-11 bg-black/60 backdrop-blur-[1px]"
+            className="fixed inset-0 bg-black/60 backdrop-blur-[1px]"
             onClick={onCloseMobile}
             aria-hidden="true"
           />

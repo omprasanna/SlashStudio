@@ -11,7 +11,11 @@ import {
   Trash2,
 } from "lucide-react";
 import type { ByokProvider } from "@/lib/auth/constants";
-import { buildByokHeaders, hasAnyVaultInput } from "@/lib/byok";
+import {
+  buildByokHeaders,
+  hasAnyByokKey as checkAnyByokKey,
+  hasAnyVaultInput,
+} from "@/lib/byok";
 import {
   resolveEffectiveKeyMode,
   type ActiveKeyMode,
@@ -299,6 +303,16 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
     );
   }
 
+  function updateVaultField(patch: Partial<ByokKeyVault>) {
+    updateVault(patch);
+    if (!isAdmin && !hasAnyByokKey && settings.activeKeyMode === "showcase") {
+      const nextVault: ByokKeyVault = { ...vault, ...patch };
+      if (checkAnyByokKey(nextVault)) {
+        updateSettings({ activeKeyMode: "byok" });
+      }
+    }
+  }
+
   function renderSingleKeyRow(row: KeyRowConfig) {
     const isShown = Boolean(revealed[row.provider]);
     const value = vault[row.vaultField];
@@ -327,7 +341,7 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
               value={value}
               onChange={(event) => {
                 cancelPendingTest(row.provider);
-                updateVault({ [row.vaultField]: event.target.value });
+                updateVaultField({ [row.vaultField]: event.target.value });
                 setConfirmWipe(false);
                 setWipedFeedback(false);
                 setTestStatuses((prev) => {
@@ -450,7 +464,7 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
                   value={vault.cloudflareToken}
                   onChange={(event) => {
                     cancelPendingTest("cloudflare");
-                    updateVault({ cloudflareToken: event.target.value });
+                    updateVaultField({ cloudflareToken: event.target.value });
                     setConfirmWipe(false);
                     setWipedFeedback(false);
                     setTestStatuses((prev) => {
@@ -490,7 +504,7 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
                 value={vault.cloudflareAccountId}
                 onChange={(event) => {
                   cancelPendingTest("cloudflare");
-                  updateVault({ cloudflareAccountId: event.target.value });
+                  updateVaultField({ cloudflareAccountId: event.target.value });
                   setConfirmWipe(false);
                   setWipedFeedback(false);
                   setTestStatuses((prev) => {

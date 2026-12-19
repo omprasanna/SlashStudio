@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notExists } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { db, jobs, mediaAssets, messages, threads } from "@/db";
+import { db, jobs, mediaAssets, messages, shareLinks, sqlite, threads } from "@/db";
 import { getAdminSettings } from "@/lib/admin/settings";
 import {
   apiErrorResponse,
@@ -12,6 +12,7 @@ import {
   refreshQueuePositions,
 } from "@/lib/queue/videoWorker";
 import { serializeAdminAsset, serializePublicAsset } from "@/lib/media/access";
+import { getShareSlugMap } from "@/lib/showcase/service";
 
 export async function GET(
   request: Request,
@@ -52,8 +53,14 @@ export async function GET(
     .filter((asset) =>
       auth.isAdmin
         ? asset.status !== "deleted"
-        : asset.status === "active" && asset.isShowcase
+        : asset.status === "active" &&
+          asset.isShowcase &&
+          asset.type !== "upload"
     );
+
+  const shareSlugByAssetId = !auth.isAdmin
+    ? getShareSlugMap(threadAssets.map((a) => a.id))
+    : null;
 
   const threadJobs = auth.isAdmin
     ? db
@@ -70,7 +77,13 @@ export async function GET(
       messages: threadMessages,
       mediaAssets: auth.isAdmin
         ? threadAssets.map(serializeAdminAsset)
-        : threadAssets.map(serializePublicAsset),
+        : threadAssets.map((asset) =>
+            serializePublicAsset(asset, {
+              shareSlug: shareSlugByAssetId?.get(asset.id) ?? null,
+              publicThreadId: thread.id,
+              publicMessageId: asset.messageId,
+            })
+          ),
       jobs: threadJobs,
     },
     { status: 200, headers: { "Cache-Control": "no-store" } }
@@ -142,7 +155,63 @@ export async function PATCH(
     );
   }
 
-  db.update(threads).set(updates).where(eq(threads.id, id)).run();
+  const now = updates.updatedAt;
+  const retentionHours =
+    updates.isShowcase === false
+      ? getAdminSettings().video_retention_hours
+      : null;
+
+  const applyUpdates = sqlite.transaction(() => {
+    db.update(threads).set(updates).where(eq(threads.id, id)).run();
+
+    if (updates.isShowcase === true) {
+      db.update(mediaAssets)
+        .set({ isShowcase: true, expiresAt: null })
+        .where(
+          and(
+            eq(mediaAssets.threadId, id),
+            eq(mediaAssets.status, "active"),
+            inArray(mediaAssets.type, ["image", "video"])
+          )
+        )
+        .run();
+    } else if (updates.isShowcase === false) {
+      db.update(mediaAssets)
+        .set({ isShowcase: false })
+        .where(
+          and(
+            eq(mediaAssets.threadId, id),
+            eq(mediaAssets.status, "active"),
+            inArray(mediaAssets.type, ["image", "video"])
+          )
+        )
+        .run();
+
+      if (retentionHours !== null) {
+        const nextExpiresAt = now + retentionHours * 60 * 60 * 1000;
+        db.update(mediaAssets)
+          .set({ expiresAt: nextExpiresAt })
+          .where(
+            and(
+              eq(mediaAssets.threadId, id),
+              eq(mediaAssets.type, "video"),
+              eq(mediaAssets.status, "active"),
+              eq(mediaAssets.isPinned, false),
+              isNull(mediaAssets.expiresAt),
+              notExists(
+                db
+                  .select({ id: shareLinks.id })
+                  .from(shareLinks)
+                  .where(eq(shareLinks.mediaAssetId, mediaAssets.id))
+              )
+            )
+          )
+          .run();
+      }
+    }
+  });
+  applyUpdates();
+
   const updated = db.select().from(threads).where(eq(threads.id, id)).get();
 
   return NextResponse.json(

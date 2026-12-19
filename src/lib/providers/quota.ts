@@ -396,3 +396,58 @@ export function getQuotaHudSnapshot(nowDate = new Date()): QuotaHudSnapshot {
     recentFailovers,
   };
 }
+
+/**
+ * Returns a sanitized public snapshot containing only static supported-stack
+ * metadata (no live usage, env key presence, exhaustion flags, or failovers).
+ */
+export function getPublicQuotaHudSnapshot(
+  nowDate = new Date()
+): QuotaHudSnapshot {
+  const usageDate = getUtcDateString(nowDate);
+  const resetAt = getNextUtcMidnightIso(nowDate);
+
+  function buildPublicModalitySummary(modality: Modality): ModalityHudSummary {
+    const chain = MODALITY_CHAINS[modality];
+    const primaryProvider = chain[0];
+
+    const providers: ProviderQuotaEntry[] = chain.map((provider) => {
+      const capConfig = ADMIN_DAILY_CAPS[`${provider}:${modality}`] ?? {
+        cap: 1000,
+        unitType: "requests" as DailyUnitType,
+        label: provider,
+      };
+      return {
+        provider,
+        label: capConfig.label,
+        configured: true,
+        requestCount: 0,
+        used: 0,
+        cap: capConfig.cap,
+        remaining: capConfig.cap,
+        unitType: capConfig.unitType,
+        exhausted: false,
+        lastErrorAt: null,
+        lastErrorCode: null,
+      };
+    });
+
+    return {
+      status: "ready",
+      activeProvider: primaryProvider,
+      primaryProvider,
+      providers,
+    };
+  }
+
+  return {
+    usageDate,
+    resetAt,
+    modalities: {
+      text: buildPublicModalitySummary("text"),
+      image: buildPublicModalitySummary("image"),
+      video: buildPublicModalitySummary("video"),
+    },
+    recentFailovers: [],
+  };
+}

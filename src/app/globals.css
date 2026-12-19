@@ -46,6 +46,7 @@
   --card: var(--slash-card-light);
   --card-foreground: var(--slash-fg-light);
   --surface-hover: #E5E7EB;
+  --showcase-banner: #EEF2FF;
 
   --popover: var(--slash-card-light);
   --popover-foreground: var(--slash-fg-light);
@@ -103,6 +104,7 @@
     --card: var(--slash-card-dark);
     --card-foreground: var(--slash-fg-dark);
     --surface-hover: #20242C;
+    --showcase-banner: #151828;
 
     --popover: var(--slash-card-dark);
     --popover-foreground: var(--slash-fg-dark);
@@ -140,6 +142,7 @@
   --card: var(--slash-card-dark);
   --card-foreground: var(--slash-fg-dark);
   --surface-hover: #20242C;
+  --showcase-banner: #151828;
 
   --popover: var(--slash-card-dark);
   --popover-foreground: var(--slash-fg-dark);
@@ -177,6 +180,7 @@
     --card: light-dark(var(--slash-card-light), var(--slash-card-dark));
     --card-foreground: light-dark(var(--slash-fg-light), var(--slash-fg-dark));
     --surface-hover: light-dark(#E5E7EB, #20242C);
+    --showcase-banner: light-dark(#EEF2FF, #151828);
 
     --popover: light-dark(var(--slash-card-light), var(--slash-card-dark));
     --popover-foreground: light-dark(var(--slash-fg-light), var(--slash-fg-dark));
@@ -215,6 +219,7 @@
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-surface-hover: var(--surface-hover);
+  --color-showcase-banner: var(--showcase-banner);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
@@ -330,7 +335,7 @@ dialog::backdrop {
 @supports not (position-area: block-end) {
   [popover].hud-anchored-popover {
     position: fixed;
-    top: 52px;
+    top: var(--hud-popover-top, 52px);
     left: 50%;
     transform: translateX(-50%);
     margin: 0;

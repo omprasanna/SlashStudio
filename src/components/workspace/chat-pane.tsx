@@ -5,10 +5,15 @@ import Link from "next/link";
 import {
   AlertCircle,
   AlertTriangle,
+  ChevronDown,
   Film,
+  GitCompare,
   ImageIcon,
+  KeyRound,
   Loader2,
+  Lock,
   MessageSquare,
+  Paperclip,
   RotateCcw,
   Sparkles,
   X,
@@ -37,6 +42,10 @@ interface ChatPaneProps {
   messages: WorkspaceMessage[];
   loadingMessages: boolean;
   isAdmin: boolean;
+  isShowcase?: boolean;
+  showcaseEnabled?: boolean;
+  hasAnyByokKey?: boolean;
+  onSwitchToByok?: () => void;
   settings: UserSettings;
   effectiveReducedMotion: boolean;
   nowMs: number;
@@ -227,12 +236,72 @@ function InlineJobCard({
   );
 }
 
+function PromptDiffToggle({
+  originalPrompt,
+  enhancedPrompt,
+}: {
+  originalPrompt: string;
+  enhancedPrompt: string;
+}) {
+  const [expanded, setExpanded] = React.useState(false);
+
+  return (
+    <div className="flex flex-col gap-2">
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        aria-expanded={expanded}
+        className="inline-flex self-start items-center gap-1.5 rounded border border-border bg-panel px-2.5 py-1 text-[12px] font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <GitCompare
+          className="h-3.5 w-3.5 text-primary"
+          strokeWidth={1.5}
+          aria-hidden="true"
+        />
+        <span>View Original vs. Enhanced Prompt</span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 transition-transform duration-150 ${
+            expanded ? "rotate-180" : ""
+          }`}
+          strokeWidth={1.5}
+          aria-hidden="true"
+        />
+      </button>
+
+      {expanded && (
+        <div className="grid grid-cols-1 gap-2.5 rounded-md border border-border bg-card p-3 md:grid-cols-2">
+          <div className="flex flex-col gap-1 rounded border border-border bg-panel p-2.5">
+            <span className="text-[11px] font-medium text-muted-foreground">
+              Original
+            </span>
+            <p className="break-words font-mono text-[12px] leading-relaxed text-muted-foreground">
+              {originalPrompt}
+            </p>
+          </div>
+          <div className="flex flex-col gap-1 rounded border border-border bg-panel p-2.5">
+            <span className="text-[11px] font-medium text-accent-foreground">
+              Enhanced
+            </span>
+            <p className="break-words text-[13px] leading-relaxed text-foreground">
+              {enhancedPrompt}
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ChatPane({
   activeThreadId,
   hasPendingJumpTarget = false,
   messages,
   loadingMessages,
   isAdmin,
+  isShowcase = false,
+  showcaseEnabled = true,
+  hasAnyByokKey = false,
+  onSwitchToByok,
   settings,
   effectiveReducedMotion,
   nowMs,
@@ -291,7 +360,7 @@ export function ChatPane({
     const threadChanged = prevThreadIdRef.current !== activeThreadId;
     prevThreadIdRef.current = activeThreadId;
 
-    const scrollKey = `${activeThreadId ?? ""}:${messages.length}:${lastMessage?.id ?? ""}:${lastContentLen}:${lastAssetCount}`;
+    const scrollKey = `${isShowcase ? "s" : "w"}:${activeThreadId ?? ""}:${messages.length}:${lastMessage?.id ?? ""}:${lastContentLen}:${lastAssetCount}`;
     if (scrollKey === lastScrollKeyRef.current) {
       return;
     }
@@ -304,6 +373,24 @@ export function ChatPane({
 
     const el = scrollContainerRef.current;
     if (!el) return;
+
+    if (isShowcase) {
+      const rafId = window.requestAnimationFrame(() => {
+        const hash = typeof window !== "undefined" ? window.location.hash : "";
+        if (hash.startsWith("#asset-") || hash.startsWith("#message-")) {
+          const target = document.getElementById(hash.slice(1));
+          if (target) {
+            target.scrollIntoView({
+              behavior: effectiveReducedMotion ? "auto" : "smooth",
+              block: "center",
+            });
+            return;
+          }
+        }
+        el.scrollTop = 0;
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
 
     const forceBottom =
       threadChanged ||
@@ -325,6 +412,7 @@ export function ChatPane({
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     }
   }, [
+    isShowcase,
     activeThreadId,
     loadingMessages,
     messages.length,
@@ -369,6 +457,81 @@ export function ChatPane({
             <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
               <span>Loading thread…</span>
+            </div>
+          ) : isShowcase && !showcaseEnabled ? (
+            <div className="flex flex-col items-center justify-center py-16 text-center sm:py-24">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
+                <Lock className="h-5 w-5" strokeWidth={1.5} />
+              </div>
+              <h1 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
+                Portfolio Showcase is currently disabled
+              </h1>
+              <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
+                Add your own free API keys (BYOK) locally in your browser to
+                chat and generate live, or sign in as Admin to re-enable the
+                public showcase.
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                {hasAnyByokKey && onSwitchToByok ? (
+                  <button
+                    type="button"
+                    onClick={onSwitchToByok}
+                    className="inline-flex items-center gap-1.5 rounded bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+                  >
+                    <KeyRound className="h-4 w-4" strokeWidth={1.5} />
+                    <span>Switch to BYOK Mode</span>
+                  </button>
+                ) : (
+                  <Link
+                    href="/settings?tab=providers"
+                    className="inline-flex items-center gap-1.5 rounded bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+                  >
+                    <KeyRound className="h-4 w-4" strokeWidth={1.5} />
+                    <span>Add BYOK Keys</span>
+                  </Link>
+                )}
+                {!isAdmin && (
+                  <Link
+                    href="/login"
+                    className="inline-flex items-center rounded border border-border bg-card px-4 py-2 text-sm font-medium text-foreground hover:bg-surface-hover"
+                  >
+                    Admin Login
+                  </Link>
+                )}
+              </div>
+            </div>
+          ) : isShowcase && messages.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-16 text-center sm:py-24">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary font-mono text-lg font-semibold text-primary-foreground shadow-sm">
+                /
+              </div>
+              <h1 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
+                No curated showcase threads yet
+              </h1>
+              <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
+                Browse any published items in the Showcase Gallery on the right,
+                or add your own free API keys (BYOK) to generate live.
+              </p>
+              <div className="mt-5">
+                {hasAnyByokKey && onSwitchToByok ? (
+                  <button
+                    type="button"
+                    onClick={onSwitchToByok}
+                    className="inline-flex items-center gap-1.5 rounded bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+                  >
+                    <KeyRound className="h-4 w-4" strokeWidth={1.5} />
+                    <span>Switch to BYOK Mode</span>
+                  </button>
+                ) : (
+                  <Link
+                    href="/settings?tab=providers"
+                    className="inline-flex items-center gap-1.5 rounded bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+                  >
+                    <KeyRound className="h-4 w-4" strokeWidth={1.5} />
+                    <span>Add BYOK Keys</span>
+                  </Link>
+                )}
+              </div>
             </div>
           ) : messages.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-14 text-center sm:py-20">
@@ -441,7 +604,7 @@ export function ChatPane({
                           {msg.content}
                         </p>
                       )}
-                      {msg.enhancedPrompt && (
+                      {!isShowcase && msg.enhancedPrompt && (
                         <div className="mt-1.5 flex items-center gap-1 font-mono text-[11px] text-primary">
                           <Sparkles className="h-3 w-3" strokeWidth={1.5} />
                           <span>Prompt enhanced before send</span>
@@ -452,12 +615,18 @@ export function ChatPane({
                 );
               }
 
-              // Assistant message: media cards, active job card, or streaming markdown
+              // Assistant message: optional prompt diff toggle, media cards, active job card, or streaming markdown
               const hasMedia = msg.mediaAssets.length > 0;
               const showJobCard =
+                !isShowcase &&
                 Boolean(msg.job) &&
                 !hasMedia &&
                 msg.job?.status !== "ready";
+              const showPromptDiff = Boolean(
+                msg.enhancedPrompt &&
+                  msg.originalPrompt &&
+                  msg.originalPrompt.trim() !== msg.enhancedPrompt.trim()
+              );
 
               return (
                 <div
@@ -465,6 +634,12 @@ export function ChatPane({
                   id={`message-${msg.id}`}
                   className="flex flex-col gap-2"
                 >
+                  {showPromptDiff && msg.originalPrompt && msg.enhancedPrompt && (
+                    <PromptDiffToggle
+                      originalPrompt={msg.originalPrompt}
+                      enhancedPrompt={msg.enhancedPrompt}
+                    />
+                  )}
                   {msg.isPendingGeneration ? (
                     <div className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-4 py-4 text-sm text-muted-foreground">
                       <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -482,6 +657,7 @@ export function ChatPane({
                           asset={asset}
                           flagsJson={msg.flagsJson}
                           isAdmin={isAdmin}
+                          isShowcase={isShowcase}
                           settings={settings}
                           effectiveReducedMotion={effectiveReducedMotion}
                           nowMs={nowMs}
@@ -592,30 +768,91 @@ export function ChatPane({
             </div>
           )}
 
-          <Composer
-            input={input}
-            onInputChange={onInputChange}
-            inputRef={inputRef}
-            settings={settings}
-            attachment={attachment}
-            uploadingAttachment={uploadingAttachment}
-            onUploadFile={onUploadFile}
-            onRemoveAttachment={onRemoveAttachment}
-            enhancing={enhancing}
-            enhancePreview={enhancePreview}
-            onEnhanceClick={onEnhanceClick}
-            onEnhancePreviewTextChange={onEnhancePreviewTextChange}
-            onAcceptEnhanced={onAcceptEnhanced}
-            onKeepOriginal={onKeepOriginal}
-            onRegenerateEnhanced={onRegenerateEnhanced}
-            directUndo={directUndo}
-            onUndoDirectEnhance={onUndoDirectEnhance}
-            onDismissDirectUndo={onDismissDirectUndo}
-            submitting={submitting}
-            isStreaming={isStreaming}
-            onSubmit={onSubmit}
-            onStopStream={onStopStream}
-          />
+          {isShowcase ? (
+            <div className="flex flex-col gap-3 rounded-lg border border-border bg-panel p-3">
+              {/* Inline Lock CTA Bar matching Stitch */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-border bg-card px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Lock
+                    className="h-4 w-4 shrink-0 text-muted-foreground"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                  <span className="text-[13px] text-muted-foreground">
+                    Read-only showcase. Add your browser-only BYOK keys to chat
+                    &amp; generate.
+                  </span>
+                </div>
+                {hasAnyByokKey && onSwitchToByok ? (
+                  <button
+                    type="button"
+                    onClick={onSwitchToByok}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-[12px] font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <KeyRound
+                      className="h-3.5 w-3.5"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
+                    <span>Switch to BYOK Mode</span>
+                  </button>
+                ) : (
+                  <Link
+                    href="/settings?tab=providers"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-[12px] font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <KeyRound
+                      className="h-3.5 w-3.5"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
+                    <span>Configure BYOK</span>
+                  </Link>
+                )}
+              </div>
+
+              {/* Dimmed Locked Input Row */}
+              <div
+                className="pointer-events-none flex select-none items-center gap-2 opacity-50"
+                aria-disabled="true"
+              >
+                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded text-muted-foreground">
+                  <Paperclip className="h-4 w-4" strokeWidth={1.5} />
+                </span>
+                <span className="flex-1 truncate font-mono text-[12.5px] text-muted-foreground">
+                  /imagine, /video, or /animate disabled in showcase mode...
+                </span>
+                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border bg-card text-muted-foreground">
+                  <Lock className="h-3.5 w-3.5" strokeWidth={1.5} />
+                </span>
+              </div>
+            </div>
+          ) : (
+            <Composer
+              input={input}
+              onInputChange={onInputChange}
+              inputRef={inputRef}
+              settings={settings}
+              attachment={attachment}
+              uploadingAttachment={uploadingAttachment}
+              onUploadFile={onUploadFile}
+              onRemoveAttachment={onRemoveAttachment}
+              enhancing={enhancing}
+              enhancePreview={enhancePreview}
+              onEnhanceClick={onEnhanceClick}
+              onEnhancePreviewTextChange={onEnhancePreviewTextChange}
+              onAcceptEnhanced={onAcceptEnhanced}
+              onKeepOriginal={onKeepOriginal}
+              onRegenerateEnhanced={onRegenerateEnhanced}
+              directUndo={directUndo}
+              onUndoDirectEnhance={onUndoDirectEnhance}
+              onDismissDirectUndo={onDismissDirectUndo}
+              submitting={submitting}
+              isStreaming={isStreaming}
+              onSubmit={onSubmit}
+              onStopStream={onStopStream}
+            />
+          )}
         </div>
       </div>
     </main>

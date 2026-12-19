@@ -4,6 +4,7 @@ import { db, jobs, mediaAssets, messages, threads } from "@/db";
 import { getAdminSettings } from "@/lib/admin/settings";
 import { apiErrorResponse, getRequestAuthContext } from "@/lib/auth";
 import { serializeAdminAsset, serializePublicAsset } from "@/lib/media/access";
+import { getShareSlugMap } from "@/lib/showcase/service";
 
 export async function GET(
   request: Request,
@@ -43,8 +44,14 @@ export async function GET(
     .filter((asset) =>
       auth.isAdmin
         ? asset.status !== "deleted"
-        : asset.status === "active" && asset.isShowcase
+        : asset.status === "active" &&
+          asset.isShowcase &&
+          asset.type !== "upload"
     );
+
+  const shareSlugByAssetId = !auth.isAdmin
+    ? getShareSlugMap(assets.map((a) => a.id))
+    : null;
 
   const threadJobs = auth.isAdmin
     ? db
@@ -73,7 +80,13 @@ export async function GET(
       ...msg,
       mediaAssets: auth.isAdmin
         ? messageAssets.map(serializeAdminAsset)
-        : messageAssets.map(serializePublicAsset),
+        : messageAssets.map((asset) =>
+            serializePublicAsset(asset, {
+              shareSlug: shareSlugByAssetId?.get(asset.id) ?? null,
+              publicThreadId: thread.id,
+              publicMessageId: asset.messageId,
+            })
+          ),
       job: jobByMessageId.get(msg.id) ?? null,
     };
   });

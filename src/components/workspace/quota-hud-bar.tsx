@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
+  Eye,
   Images,
   PanelLeft,
   PanelRight,
@@ -52,6 +53,38 @@ function healthDotClass(status: ModalityHealth | "byok"): string {
     case "exhausted":
       return "bg-status-error";
   }
+}
+
+function formatShowcaseProviderLabel(
+  modality: "text" | "image" | "video",
+  summary: ModalityHudSummary | undefined
+): { text: string; status: ModalityHealth } {
+  const prefix =
+    modality === "text" ? "Text" : modality === "image" ? "Image" : "Video";
+  if (modality === "text") {
+    return {
+      text: `${prefix}: ${formatProviderName(summary?.primaryProvider ?? "gemini")}`,
+      status: "ready",
+    };
+  }
+  if (modality === "image") {
+    const provider = summary?.primaryProvider ?? "cloudflare";
+    const label =
+      provider === "cloudflare"
+        ? "Cloudflare FLUX"
+        : formatProviderName(provider);
+    return {
+      text: `${prefix}: ${label}`,
+      status: "ready",
+    };
+  }
+  const provider = summary?.primaryProvider ?? "hf-zerogpu";
+  return {
+    text: `${prefix}: ${
+      provider === "hf-zerogpu" ? "HF ZeroGPU" : formatProviderName(provider)
+    }`,
+    status: "ready",
+  };
 }
 
 function formatModalityPillLabel(
@@ -183,29 +216,47 @@ export function QuotaHudBar({
   const [fallbackOpen, setFallbackOpen] = React.useState(false);
 
   const useByok = effectiveMode === "byok";
-  const badgeLabel = getKeyModeBadgeLabel(isAdmin, effectiveMode, hasAnyByokKey);
+  const isShowcase = effectiveMode === "showcase";
+  const badgeLabel = isShowcase
+    ? "Showcase Mode"
+    : getKeyModeBadgeLabel(isAdmin, effectiveMode, hasAnyByokKey);
 
-  const textPill = formatModalityPillLabel(
-    "text",
-    hud?.modalities.text,
-    useByok,
-    settings,
-    vault
-  );
-  const imagePill = formatModalityPillLabel(
-    "image",
-    hud?.modalities.image,
-    useByok,
-    settings,
-    vault
-  );
-  const videoPill = formatModalityPillLabel(
-    "video",
-    hud?.modalities.video,
-    useByok,
-    settings,
-    vault
-  );
+  const textPill = isShowcase
+    ? {
+        ...formatShowcaseProviderLabel("text", hud?.modalities.text),
+        mono: false,
+      }
+    : formatModalityPillLabel(
+        "text",
+        hud?.modalities.text,
+        useByok,
+        settings,
+        vault
+      );
+  const imagePill = isShowcase
+    ? {
+        ...formatShowcaseProviderLabel("image", hud?.modalities.image),
+        mono: true,
+      }
+    : formatModalityPillLabel(
+        "image",
+        hud?.modalities.image,
+        useByok,
+        settings,
+        vault
+      );
+  const videoPill = isShowcase
+    ? {
+        ...formatShowcaseProviderLabel("video", hud?.modalities.video),
+        mono: true,
+      }
+    : formatModalityPillLabel(
+        "video",
+        hud?.modalities.video,
+        useByok,
+        settings,
+        vault
+      );
 
   const supportsNativePopover = () =>
     typeof HTMLElement !== "undefined" &&
@@ -386,10 +437,25 @@ export function QuotaHudBar({
         <Link
           href="/settings?tab=providers"
           role="status"
-          title="Active provider pool mode — open Provider Settings"
-          className="mr-1 inline-flex items-center rounded-full border border-primary/60 bg-accent px-2.5 py-0.5 font-mono text-[12px] font-medium text-accent-foreground transition-colors hover:border-primary"
+          title={
+            isShowcase
+              ? "Read-only Showcase Mode — add BYOK keys to generate live"
+              : "Active provider pool mode — open Provider Settings"
+          }
+          className={
+            isShowcase
+              ? "mr-1 inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 font-mono text-[12px] font-medium text-foreground transition-colors hover:bg-surface-hover"
+              : "mr-1 inline-flex items-center rounded-full border border-primary/60 bg-accent px-2.5 py-0.5 font-mono text-[12px] font-medium text-accent-foreground transition-colors hover:border-primary"
+          }
         >
-          {badgeLabel}
+          {isShowcase && (
+            <Eye
+              className="h-3.5 w-3.5 text-muted-foreground"
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />
+          )}
+          <span>{badgeLabel}</span>
         </Link>
 
         <Link
@@ -439,35 +505,50 @@ export function QuotaHudBar({
         ref={popoverRef}
         popover="auto"
         data-fallback-open={fallbackOpen ? "true" : undefined}
+        style={
+          {
+            "--hud-popover-top": isShowcase ? "92px" : "52px",
+          } as React.CSSProperties
+        }
         className={`hud-anchored-popover w-[min(92vw,420px)] rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-2xl ${
-          fallbackOpen ? "fixed left-1/2 top-13 z-50 block -translate-x-1/2" : ""
+          fallbackOpen
+            ? `fixed left-1/2 z-50 block -translate-x-1/2 ${
+                isShowcase ? "top-[92px]" : "top-13"
+              }`
+            : ""
         }`}
       >
         <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
           <div>
             <h2 className="text-sm font-semibold text-foreground">
-              Provider Health &amp; Daily Quotas
+              {isShowcase
+                ? "Supported Free-Tier Stack"
+                : "Provider Health & Daily Quotas"}
             </h2>
             <p className="mt-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
-              {useByok
-                ? "Using Browser BYOK keys — Admin daily caps bypassed"
-                : `Admin Pool • Resets in ${formatResetTime(hud?.resetAt, nowMs)}`}
+              {isShowcase
+                ? "Read-only showcase — configure BYOK keys to run live"
+                : useByok
+                  ? "Using Browser BYOK keys — Admin daily caps bypassed"
+                  : `Admin Pool • Resets in ${formatResetTime(hud?.resetAt, nowMs)}`}
             </p>
           </div>
           <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={onRefreshHud}
-              disabled={hudLoading}
-              aria-label="Refresh quota status"
-              title="Refresh quota status"
-              className="inline-flex h-7 w-7 items-center justify-center rounded border border-border bg-panel text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${hudLoading ? "animate-spin" : ""}`}
-                strokeWidth={1.5}
-              />
-            </button>
+            {!isShowcase && (
+              <button
+                type="button"
+                onClick={onRefreshHud}
+                disabled={hudLoading}
+                aria-label="Refresh quota status"
+                title="Refresh quota status"
+                className="inline-flex h-7 w-7 items-center justify-center rounded border border-border bg-panel text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${hudLoading ? "animate-spin" : ""}`}
+                  strokeWidth={1.5}
+                />
+              </button>
+            )}
             <button
               type="button"
               popoverTarget={popoverId}
@@ -496,67 +577,109 @@ export function QuotaHudBar({
                   {summary && (
                     <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-foreground">
                       <span
-                        className={`h-1.5 w-1.5 rounded-full ${healthDotClass(summary.status)}`}
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isShowcase
+                            ? "bg-status-ready"
+                            : healthDotClass(summary.status)
+                        }`}
                       />
-                      {summary.status === "ready"
-                        ? "Primary Ready"
-                        : summary.status === "fallback"
-                          ? "Failover Active"
-                          : "Exhausted"}
+                      {isShowcase
+                        ? "Available"
+                        : summary.status === "ready"
+                          ? "Primary Ready"
+                          : summary.status === "fallback"
+                            ? "Failover Active"
+                            : "Exhausted"}
                     </span>
                   )}
                 </div>
 
                 {summary ? (
-                  <div className="flex flex-col gap-2">
-                    {summary.providers.map((entry) => {
-                      const pct =
-                        entry.cap > 0
-                          ? Math.min(100, Math.round((entry.remaining / entry.cap) * 100))
-                          : 0;
-                      const isActive = summary.activeProvider === entry.provider;
-                      return (
-                        <div key={entry.provider} className="flex flex-col gap-1">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="flex items-center gap-1.5 truncate text-foreground">
-                              <span
-                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                  !entry.configured || entry.exhausted
-                                    ? "bg-status-error"
-                                    : isActive
-                                      ? "bg-status-ready"
-                                      : "bg-muted-foreground/50"
-                                }`}
-                              />
-                              <span className="truncate">{entry.label}</span>
-                              {!entry.configured && (
-                                <span className="rounded bg-card px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
-                                  No key
-                                </span>
-                              )}
-                            </span>
-                            <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
-                              {entry.unitType === "seconds"
-                                ? `${Math.round(entry.remaining)}s / ${entry.cap}s`
-                                : `${formatCompactNumber(Math.round(entry.remaining))} / ${formatCompactNumber(entry.cap)}`}
-                            </span>
-                          </div>
-                          <div className="h-1 w-full overflow-hidden rounded-full bg-card">
-                            <div
-                              className={`h-full rounded-full ${
-                                !entry.configured || entry.exhausted
-                                  ? "bg-status-error/60"
-                                  : pct < 20
-                                    ? "bg-status-warning"
-                                    : "bg-primary"
+                  isShowcase ? (
+                    <div className="flex flex-col gap-1.5">
+                      {summary.providers.map((entry) => (
+                        <div
+                          key={entry.provider}
+                          className="flex items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="flex items-center gap-1.5 truncate text-foreground">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                summary.primaryProvider === entry.provider
+                                  ? "bg-status-ready"
+                                  : "bg-muted-foreground/50"
                               }`}
-                              style={{ width: `${entry.configured ? pct : 0}%` }}
                             />
-                          </div>
+                            <span className="truncate">{entry.label}</span>
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                            {summary.primaryProvider === entry.provider
+                              ? "Primary"
+                              : "Fallback"}
+                          </span>
                         </div>
-                      );
-                    })}
-                  </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {summary.providers.map((entry) => {
+                        const pct =
+                          entry.cap > 0
+                            ? Math.min(
+                                100,
+                                Math.round((entry.remaining / entry.cap) * 100)
+                              )
+                            : 0;
+                        const isActive =
+                          summary.activeProvider === entry.provider;
+                        return (
+                          <div
+                            key={entry.provider}
+                            className="flex flex-col gap-1"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="flex items-center gap-1.5 truncate text-foreground">
+                                <span
+                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                    !entry.configured || entry.exhausted
+                                      ? "bg-status-error"
+                                      : isActive
+                                        ? "bg-status-ready"
+                                        : "bg-muted-foreground/50"
+                                  }`}
+                                />
+                                <span className="truncate">{entry.label}</span>
+                                {!entry.configured && (
+                                  <span className="rounded bg-card px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                    No key
+                                  </span>
+                                )}
+                              </span>
+                              <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                                {entry.unitType === "seconds"
+                                  ? `${Math.round(entry.remaining)}s / ${entry.cap}s`
+                                  : `${formatCompactNumber(Math.round(entry.remaining))} / ${formatCompactNumber(entry.cap)}`}
+                              </span>
+                            </div>
+                            <div className="h-1 w-full overflow-hidden rounded-full bg-card">
+                              <div
+                                className={`h-full rounded-full ${
+                                  !entry.configured || entry.exhausted
+                                    ? "bg-status-error/60"
+                                    : pct < 20
+                                      ? "bg-status-warning"
+                                      : "bg-primary"
+                                }`}
+                                style={{
+                                  width: `${entry.configured ? pct : 0}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
                 ) : (
                   <p className="font-mono text-xs text-muted-foreground">
                     Fetching live usage…
@@ -566,7 +689,7 @@ export function QuotaHudBar({
             );
           })}
 
-          {hud && hud.recentFailovers.length > 0 && (
+          {!isShowcase && hud && hud.recentFailovers.length > 0 && (
             <div className="rounded-md border border-status-warning/40 bg-panel p-2.5">
               <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-status-warning">
                 <AlertTriangle className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -594,14 +717,16 @@ export function QuotaHudBar({
 
         <div className="mt-3 flex items-center justify-between border-t border-border pt-3">
           <span className="text-[11px] text-muted-foreground">
-            Hit a free limit? Bring your own key.
+            {isShowcase
+              ? "Add your own browser-only keys to run live."
+              : "Hit a free limit? Bring your own key."}
           </span>
           <Link
             href="/settings?tab=providers"
             onClick={closePopover}
             className="rounded border border-primary/50 bg-accent px-2.5 py-1 text-xs font-medium text-accent-foreground transition-colors hover:border-primary"
           >
-            Provider Settings
+            {isShowcase ? "Configure BYOK Keys" : "Provider Settings"}
           </Link>
         </div>
       </div>

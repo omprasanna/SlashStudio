@@ -8,6 +8,7 @@ import type { WorkspaceMediaAsset } from "./types";
 interface MediaLightboxProps {
   asset: WorkspaceMediaAsset | null;
   isAdmin: boolean;
+  isShowcase?: boolean;
   videoLoop: boolean;
   onClose: () => void;
   onAnimate: (asset: WorkspaceMediaAsset) => void;
@@ -18,6 +19,7 @@ interface MediaLightboxProps {
 export function MediaLightbox({
   asset,
   isAdmin,
+  isShowcase = false,
   videoLoop,
   onClose,
   onAnimate,
@@ -118,7 +120,7 @@ export function MediaLightbox({
   };
 
   const handleTogglePin = async () => {
-    if (!asset || !isAdmin || pinBusy) return;
+    if (!asset || !isAdmin || isShowcase || pinBusy) return;
     setPinBusy(true);
     try {
       await onTogglePin(asset);
@@ -128,7 +130,7 @@ export function MediaLightbox({
   };
 
   const handleShare = async () => {
-    if (!asset || !isAdmin || shareBusy) return;
+    if (!asset || (!isAdmin && !isShowcase) || shareBusy) return;
     const targetAssetId = asset.id;
     setShareBusy(true);
     try {
@@ -218,7 +220,7 @@ export function MediaLightbox({
             )}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                {asset.type !== "video" && (
+                {!isShowcase && asset.type !== "video" && (
                   <button
                     type="button"
                     onClick={() => {
@@ -232,7 +234,7 @@ export function MediaLightbox({
                   </button>
                 )}
 
-                {isAdmin && (
+                {!isShowcase && isAdmin && (
                   <button
                     type="button"
                     disabled={pinBusy}
@@ -253,7 +255,7 @@ export function MediaLightbox({
                   </button>
                 )}
 
-                {isAdmin && (
+                {(isShowcase || isAdmin) && (
                   <button
                     type="button"
                     disabled={shareBusy}

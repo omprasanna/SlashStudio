@@ -1,9 +1,7 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { KeyRound, Lock, ShieldCheck } from "lucide-react";
 import { useUserSettings } from "@/components/settings-provider";
 import type { JobUpdateEvent } from "@/lib/jobs/types";
 import { resolveEffectiveKeyMode } from "@/lib/settings/types";
@@ -19,6 +17,7 @@ import { ChatPane } from "./chat-pane";
 import { MediaLightbox } from "./media-lightbox";
 import { QuotaHudBar } from "./quota-hud-bar";
 import { RightSplitPane } from "./right-split-pane";
+import { ShowcaseBanner } from "./showcase-banner";
 import { ThreadSidebar } from "./thread-sidebar";
 import type {
   DirectEnhanceUndoState,
@@ -40,6 +39,11 @@ interface WorkspaceShellProps {
   initialActiveJobs: WorkspaceJob[];
   initialRecentJobs: WorkspaceJob[];
   initialAllMedia: WorkspaceMediaAsset[];
+  initialShowcaseEnabled: boolean;
+  initialShowcaseThreads: WorkspaceThread[];
+  initialShowcaseActiveThreadId: string | null;
+  initialShowcaseMessages: WorkspaceMessage[];
+  initialShowcaseMedia: WorkspaceMediaAsset[];
   initialHud: QuotaHudResponse;
   initialNowMs: number;
 }
@@ -159,6 +163,11 @@ export function WorkspaceShell({
   initialActiveJobs,
   initialRecentJobs,
   initialAllMedia,
+  initialShowcaseEnabled,
+  initialShowcaseThreads,
+  initialShowcaseActiveThreadId,
+  initialShowcaseMessages,
+  initialShowcaseMedia,
   initialHud,
   initialNowMs,
 }: WorkspaceShellProps) {
@@ -171,16 +180,17 @@ export function WorkspaceShell({
     updateSettings,
   } = useUserSettings();
 
-  const effectiveMode = resolveEffectiveKeyMode(
+  const rawEffectiveMode = resolveEffectiveKeyMode(
     initialIsAdmin,
     settings.activeKeyMode,
     hasAnyByokKey
   );
-  // Admin can use Admin Pool (or opt into BYOK), but explicit Showcase mode keeps the workspace gated/read-only.
-  const canUseInteractiveWorkspace =
-    effectiveMode !== "showcase" &&
-    (initialIsAdmin || (effectiveMode === "byok" && hasAnyByokKey));
-  const useByok = !initialIsAdmin || effectiveMode === "byok";
+  // Non-admin visitors without BYOK keys MUST always render in Read-Only Showcase Mode.
+  const viewMode =
+    !initialIsAdmin && !hasAnyByokKey ? "showcase" : rawEffectiveMode;
+  const isShowcaseView = viewMode === "showcase";
+  const canUseInteractiveWorkspace = !isShowcaseView;
+  const useByok = viewMode === "byok";
 
   // Pane visibility state (desktop rail + mobile drawer kept independent)
   const [desktopLeftOpen, setDesktopLeftOpen] = React.useState(true);
@@ -220,6 +230,29 @@ export function WorkspaceShell({
   const [recentJobs, setRecentJobs] =
     React.useState<WorkspaceJob[]>(initialRecentJobs);
   const [sseConnected, setSseConnected] = React.useState(false);
+
+  // Separate Read-Only Showcase state (strictly isolated from Admin/BYOK history)
+  const [showcaseEnabled, setShowcaseEnabled] = React.useState(
+    initialShowcaseEnabled
+  );
+  const [showcaseThreads, setShowcaseThreads] = React.useState<
+    WorkspaceThread[]
+  >(initialShowcaseThreads);
+  const [showcaseActiveThreadId, setShowcaseActiveThreadId] = React.useState<
+    string | null
+  >(initialShowcaseActiveThreadId);
+  const [showcaseMessages, setShowcaseMessages] = React.useState<
+    WorkspaceMessage[]
+  >(initialShowcaseMessages);
+  const [showcaseMedia, setShowcaseMedia] = React.useState<
+    WorkspaceMediaAsset[]
+  >(initialShowcaseMedia);
+  const [loadingShowcaseMessages, setLoadingShowcaseMessages] =
+    React.useState(false);
+  const showcaseActiveThreadIdRef = React.useRef<string | null>(
+    initialShowcaseActiveThreadId
+  );
+  const showcaseRequestSeqRef = React.useRef(0);
 
   // Composer & enhance state
   const inputRef = React.useRef<HTMLTextAreaElement | null>(null);
@@ -272,6 +305,15 @@ export function WorkspaceShell({
   React.useEffect(() => {
     activeThreadIdRef.current = activeThreadId;
   }, [activeThreadId]);
+
+  React.useEffect(() => {
+    showcaseActiveThreadIdRef.current = showcaseActiveThreadId;
+  }, [showcaseActiveThreadId]);
+
+  const isShowcaseViewRef = React.useRef(isShowcaseView);
+  React.useEffect(() => {
+    isShowcaseViewRef.current = isShowcaseView;
+  }, [isShowcaseView]);
 
   const activeJobsRef = React.useRef<WorkspaceJob[]>(activeJobs);
   React.useEffect(() => {
@@ -448,6 +490,134 @@ export function WorkspaceShell({
       // Ignore transient failures
     }
   }, [initialIsAdmin]);
+
+  const refreshShowcaseDataRef = React.useRef<() => Promise<void>>(
+    async () => {}
+  );
+
+  const refreshShowcaseData = React.useCallback(async () => {
+    const requestSeq = ++showcaseRequestSeqRef.current;
+    try {
+      const res = await fetch("/api/showcase?includeMessages=1", {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        showcaseEnabled: boolean;
+        threads: WorkspaceThread[];
+        mediaAssets: WorkspaceMediaAsset[];
+        activeThreadId: string | null;
+        messages: WorkspaceMessage[];
+      };
+
+      if (requestSeq !== showcaseRequestSeqRef.current) return;
+
+      setShowcaseEnabled(data.showcaseEnabled);
+      setShowcaseThreads(data.threads);
+      setShowcaseMedia(data.mediaAssets);
+
+      const currentId = showcaseActiveThreadIdRef.current;
+      if (
+        data.showcaseEnabled &&
+        currentId &&
+        data.threads.some((t) => t.id === currentId)
+      ) {
+        if (currentId === data.activeThreadId) {
+          setShowcaseMessages(data.messages);
+        } else {
+          const threadRes = await fetch(
+            `/api/showcase?threadId=${encodeURIComponent(currentId)}`,
+            { cache: "no-store" }
+          );
+          if (!threadRes.ok) return;
+          const threadData = (await threadRes.json()) as {
+            showcaseEnabled: boolean;
+            threads: WorkspaceThread[];
+            mediaAssets: WorkspaceMediaAsset[];
+            messages: WorkspaceMessage[];
+          };
+          if (
+            requestSeq === showcaseRequestSeqRef.current &&
+            showcaseActiveThreadIdRef.current === currentId
+          ) {
+            setShowcaseEnabled(threadData.showcaseEnabled);
+            setShowcaseThreads(threadData.threads);
+            setShowcaseMedia(threadData.mediaAssets);
+            setShowcaseMessages(threadData.messages);
+          }
+        }
+      } else {
+        showcaseActiveThreadIdRef.current = data.activeThreadId;
+        setShowcaseActiveThreadId(data.activeThreadId);
+        setShowcaseMessages(data.messages);
+        if (isShowcaseViewRef.current) {
+          syncThreadQueryParam(data.activeThreadId);
+        }
+      }
+    } catch {
+      // Ignore transient showcase refresh failures
+    } finally {
+      if (requestSeq === showcaseRequestSeqRef.current) {
+        setLoadingShowcaseMessages(false);
+      }
+    }
+  }, []);
+
+  React.useEffect(() => {
+    refreshShowcaseDataRef.current = refreshShowcaseData;
+  }, [refreshShowcaseData]);
+
+  const loadShowcaseThreadMessages = React.useCallback(
+    async (threadId: string) => {
+      const requestSeq = ++showcaseRequestSeqRef.current;
+      setLoadingShowcaseMessages(true);
+      try {
+        const res = await fetch(
+          `/api/showcase?threadId=${encodeURIComponent(threadId)}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) {
+          if (requestSeq === showcaseRequestSeqRef.current) {
+            void refreshShowcaseDataRef.current();
+          }
+          return;
+        }
+        const data = (await res.json()) as {
+          showcaseEnabled: boolean;
+          threads: WorkspaceThread[];
+          mediaAssets: WorkspaceMediaAsset[];
+          messages: WorkspaceMessage[];
+        };
+        if (
+          requestSeq === showcaseRequestSeqRef.current &&
+          showcaseActiveThreadIdRef.current === threadId
+        ) {
+          setShowcaseEnabled(data.showcaseEnabled);
+          setShowcaseThreads(data.threads);
+          setShowcaseMedia(data.mediaAssets);
+          setShowcaseMessages(data.messages);
+        }
+      } catch {
+        // Ignore transient showcase message fetch failures
+      } finally {
+        if (requestSeq === showcaseRequestSeqRef.current) {
+          setLoadingShowcaseMessages(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Refresh curated showcase state whenever transitioning into Showcase Mode
+  const prevIsShowcaseViewRef = React.useRef(isShowcaseView);
+  React.useEffect(() => {
+    const wasShowcase = prevIsShowcaseViewRef.current;
+    prevIsShowcaseViewRef.current = isShowcaseView;
+    if (!wasShowcase && isShowcaseView) {
+      syncThreadQueryParam(showcaseActiveThreadIdRef.current);
+      void refreshShowcaseData();
+    }
+  }, [isShowcaseView, refreshShowcaseData]);
 
   // --- Periodic HUD Refresh (every 60s) ---
   React.useEffect(() => {
@@ -636,6 +806,7 @@ export function WorkspaceShell({
 
   // --- Thread Actions ---
   const handleNewChat = () => {
+    if (isShowcaseView) return;
     const inFlight = activeRequestAbortRef.current;
     activeRequestAbortRef.current = null;
     inFlight?.abort();
@@ -661,6 +832,15 @@ export function WorkspaceShell({
   };
 
   const handleSelectThread = (threadId: string) => {
+    if (isShowcaseView) {
+      if (threadId === showcaseActiveThreadIdRef.current) return;
+      showcaseActiveThreadIdRef.current = threadId;
+      setShowcaseActiveThreadId(threadId);
+      setNotice(null);
+      syncThreadQueryParam(threadId);
+      void loadShowcaseThreadMessages(threadId);
+      return;
+    }
     if (threadId === activeThreadId) return;
     const inFlight = activeRequestAbortRef.current;
     activeRequestAbortRef.current = null;
@@ -697,6 +877,7 @@ export function WorkspaceShell({
       setThreads((prev) =>
         prev.map((t) => (t.id === threadId ? data.thread : t))
       );
+      void refreshShowcaseData();
     } catch {
       showNotice("error", "Network error while renaming thread.");
     }
@@ -721,6 +902,8 @@ export function WorkspaceShell({
       setThreads((prev) =>
         prev.map((t) => (t.id === threadId ? data.thread : t))
       );
+      void refreshShowcaseData();
+      void refreshAllMedia();
     } catch {
       showNotice("error", "Network error while updating Showcase flag.");
     }
@@ -755,6 +938,7 @@ export function WorkspaceShell({
       }
       void refreshJobs();
       void refreshAllMedia();
+      void refreshShowcaseData();
     } catch {
       showNotice("error", "Network error while deleting thread.");
     }
@@ -898,7 +1082,7 @@ export function WorkspaceShell({
   );
 
   const handleTogglePin = async (asset: WorkspaceMediaAsset) => {
-    if (!initialIsAdmin) return;
+    if (!initialIsAdmin || isShowcaseView) return;
     try {
       const res = await fetch(`/api/media/${asset.id}`, {
         method: "PATCH",
@@ -922,6 +1106,38 @@ export function WorkspaceShell({
   const handleCopyShareLink = async (
     asset: WorkspaceMediaAsset
   ): Promise<boolean> => {
+    if (isShowcaseView) {
+      const relativeTarget =
+        asset.shareUrl ||
+        (asset.threadId
+          ? `/?thread=${asset.threadId}#asset-${asset.id}`
+          : asset.url || "/");
+      const fullUrl =
+        typeof window !== "undefined"
+          ? `${window.location.origin}${relativeTarget}`
+          : relativeTarget;
+
+      let copied = false;
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(fullUrl);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+
+      if (copied) {
+        showNotice("success", `Copied share link (${relativeTarget}).`);
+      } else {
+        showNotice("info", `Share link ready: ${fullUrl}`, {
+          href: relativeTarget,
+          label: "Open Link",
+        });
+      }
+      return copied;
+    }
+
     if (!initialIsAdmin) return false;
     try {
       const res = await fetch("/api/share", {
@@ -1169,7 +1385,7 @@ export function WorkspaceShell({
   // --- Submit Handler (Normal Chat SSE, /imagine, /video, /animate) ---
   // Hard Constraint #1: NEVER calls /api/enhance automatically on submit!
   const handleSubmit = async () => {
-    if (submitting || uploadingAttachment) return;
+    if (isShowcaseView || submitting || uploadingAttachment) return;
     const rawDraft = input;
     const trimmed = rawDraft.trim();
     const parsed = parseSlashInput(rawDraft, settings);
@@ -1970,7 +2186,7 @@ export function WorkspaceShell({
 
   const handleRetryJob = async (jobId: string) => {
     if (!initialIsAdmin) return;
-    const retryUseByok = effectiveMode === "byok";
+    const retryUseByok = viewMode === "byok";
     const { headers, byokProvider } = buildModalityRequestHeaders({
       useByok: retryUseByok,
       modality: "video",
@@ -2050,92 +2266,59 @@ export function WorkspaceShell({
   }, [messages]);
 
   const galleryAssets = React.useMemo(() => {
+    if (isShowcaseView) return showcaseMedia;
     if (!initialIsAdmin) return ephemeralMedia;
     return galleryScope === "chat" ? chatMediaAssets : allMedia;
-  }, [initialIsAdmin, ephemeralMedia, galleryScope, chatMediaAssets, allMedia]);
+  }, [
+    isShowcaseView,
+    showcaseMedia,
+    initialIsAdmin,
+    ephemeralMedia,
+    galleryScope,
+    chatMediaAssets,
+    allMedia,
+  ]);
 
-  // Step 6 scope boundary: Read-Only Showcase mode is Step 7.
-  // Visitors without Admin session and without local BYOK keys (or Admins who selected Showcase mode) see a clean access gate.
-  if (!canUseInteractiveWorkspace) {
-    const isAdminInShowcaseMode = initialIsAdmin && effectiveMode === "showcase";
-    return (
-      <div className="dot-grid-canvas flex min-h-dvh flex-col items-center justify-center bg-background px-4 py-12 text-foreground">
-        <div className="w-full max-w-md rounded-xl border border-border bg-panel p-6 shadow-xl">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-md bg-primary font-mono text-sm font-semibold text-primary-foreground">
-              /
-            </span>
-            <div>
-              <h1 className="text-base font-semibold tracking-tight text-foreground">
-                SlashStudio Workspace
-              </h1>
-              <p className="text-xs text-muted-foreground">
-                {isAdminInShowcaseMode
-                  ? "Read-Only Showcase Mode Active"
-                  : "Admin Pool & Browser-Only BYOK Mode"}
-              </p>
-            </div>
-          </div>
+  const handleSwitchToByok = () => {
+    setNotice(null);
+    syncThreadQueryParam(initialIsAdmin ? activeThreadIdRef.current : null);
+    updateSettings({ activeKeyMode: "byok" });
+  };
 
-          <p className="mt-4 text-sm leading-relaxed text-muted-foreground">
-            {isAdminInShowcaseMode
-              ? "Your workspace is currently set to Read-Only Showcase mode in Settings. Switch back to the Admin Pool or Browser BYOK mode to resume generating."
-              : "Sign in with your Admin passphrase to use the server's free-tier provider pool and persistent SQLite threads, or bring your own API keys locally in your browser without leaving a trace on disk."}
-          </p>
+  const handleReturnToAdmin = () => {
+    setNotice(null);
+    syncThreadQueryParam(activeThreadIdRef.current);
+    updateSettings({ activeKeyMode: "admin" });
+  };
 
-          <div className="mt-5 flex flex-col gap-2.5">
-            {isAdminInShowcaseMode ? (
-              <button
-                type="button"
-                onClick={() => updateSettings({ activeKeyMode: "admin" })}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-              >
-                <ShieldCheck className="h-4 w-4" strokeWidth={1.5} />
-                <span>Resume Admin Pool Mode</span>
-              </button>
-            ) : (
-              <Link
-                href="/login"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-              >
-                <Lock className="h-4 w-4" strokeWidth={1.5} />
-                <span>Admin Sign In</span>
-              </Link>
-            )}
-
-            {hasAnyByokKey ? (
-              <button
-                type="button"
-                onClick={() => updateSettings({ activeKeyMode: "byok" })}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-border bg-card px-4 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover"
-              >
-                <KeyRound className="h-4 w-4 text-primary" strokeWidth={1.5} />
-                <span>Resume Browser BYOK Mode</span>
-              </button>
-            ) : (
-              <Link
-                href="/settings?tab=providers"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-border bg-card px-4 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover"
-              >
-                <KeyRound className="h-4 w-4 text-primary" strokeWidth={1.5} />
-                <span>Use Browser-Only BYOK Keys</span>
-              </Link>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const displayedThreads = isShowcaseView ? showcaseThreads : threads;
+  const displayedActiveThreadId = isShowcaseView
+    ? showcaseActiveThreadId
+    : activeThreadId;
+  const displayedMessages = isShowcaseView ? showcaseMessages : messages;
+  const displayedLoadingMessages = isShowcaseView
+    ? loadingShowcaseMessages
+    : loadingMessages;
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+      {/* 0. Slim Top Showcase Banner (Read-Only Visitor Showcase Mode) */}
+      {isShowcaseView && (
+        <ShowcaseBanner
+          isAdmin={initialIsAdmin}
+          hasAnyByokKey={hasAnyByokKey}
+          onSwitchToByok={handleSwitchToByok}
+          onReturnToAdmin={handleReturnToAdmin}
+        />
+      )}
+
       {/* 1. Slim Top Quota HUD Bar (44px) */}
       <QuotaHudBar
         hud={hud}
         hudLoading={hudLoading}
         onRefreshHud={() => void refreshHud()}
         isAdmin={initialIsAdmin}
-        effectiveMode={effectiveMode}
+        effectiveMode={viewMode}
         hasAnyByokKey={hasAnyByokKey}
         settings={settings}
         vault={vault}
@@ -2143,7 +2326,7 @@ export function WorkspaceShell({
         onToggleLeftSidebar={handleToggleLeftSidebar}
         rightPaneOpen={desktopRightOpen || mobileRightOpen}
         onToggleRightPane={handleToggleRightPane}
-        activeJobCount={activeJobs.length}
+        activeJobCount={isShowcaseView ? 0 : activeJobs.length}
         nowMs={nowMs}
       />
 
@@ -2155,24 +2338,29 @@ export function WorkspaceShell({
           mobileOpen={mobileLeftOpen}
           onCloseMobile={() => setMobileLeftOpen(false)}
           isAdmin={initialIsAdmin}
+          isShowcase={isShowcaseView}
           density={settings.layoutDensity}
-          threads={threads}
-          activeThreadId={activeThreadId}
+          threads={displayedThreads}
+          activeThreadId={displayedActiveThreadId}
           onNewChat={handleNewChat}
           onSelectThread={handleSelectThread}
           onRenameThread={handleRenameThread}
           onToggleShowcase={handleToggleShowcase}
           onDeleteThread={handleDeleteThread}
-          onSignOut={initialIsAdmin ? handleSignOut : undefined}
+          onSignOut={initialIsAdmin && !isShowcaseView ? handleSignOut : undefined}
         />
 
-        {/* 3. Center Chat Pane + Composer */}
+        {/* 3. Center Chat Pane + Composer (or Locked Showcase CTA Bar) */}
         <ChatPane
-          activeThreadId={activeThreadId}
-          hasPendingJumpTarget={Boolean(pendingJumpTarget)}
-          messages={messages}
-          loadingMessages={loadingMessages}
+          activeThreadId={displayedActiveThreadId}
+          hasPendingJumpTarget={!isShowcaseView && Boolean(pendingJumpTarget)}
+          messages={displayedMessages}
+          loadingMessages={displayedLoadingMessages}
           isAdmin={initialIsAdmin}
+          isShowcase={isShowcaseView}
+          showcaseEnabled={showcaseEnabled}
+          hasAnyByokKey={hasAnyByokKey}
+          onSwitchToByok={handleSwitchToByok}
           settings={settings}
           effectiveReducedMotion={effectiveReducedMotion}
           nowMs={nowMs}
@@ -2216,31 +2404,33 @@ export function WorkspaceShell({
           onRetryJob={handleRetryJob}
         />
 
-        {/* 4. Right Collapsible Split Pane (Live Gallery + SSE Job Queue) */}
+        {/* 4. Right Collapsible Split Pane (Showcase Gallery OR Live Gallery + SSE Job Queue) */}
         <RightSplitPane
           desktopOpen={desktopRightOpen}
           mobileOpen={mobileRightOpen}
           onCloseMobile={() => setMobileRightOpen(false)}
-          activeTab={rightTab}
+          activeTab={isShowcaseView ? "gallery" : rightTab}
           onTabChange={setRightTab}
           galleryScope={galleryScope}
           onGalleryScopeChange={(scope) => {
             setGalleryScope(scope);
-            if (scope === "all" && initialIsAdmin) {
+            if (scope === "all" && initialIsAdmin && !isShowcaseView) {
               void refreshAllMedia();
             }
           }}
           galleryAssets={galleryAssets}
-          galleryLoading={galleryLoading}
-          activeJobs={activeJobs}
-          recentJobs={recentJobs}
-          sseConnected={sseConnected}
+          galleryLoading={isShowcaseView ? false : galleryLoading}
+          activeJobs={isShowcaseView ? [] : activeJobs}
+          recentJobs={isShowcaseView ? [] : recentJobs}
+          sseConnected={isShowcaseView ? false : sseConnected}
           isAdmin={initialIsAdmin}
+          isShowcase={isShowcaseView}
           settings={settings}
           effectiveReducedMotion={effectiveReducedMotion}
           nowMs={nowMs}
           onAnimateAsset={handleAnimateAsset}
           onTogglePin={handleTogglePin}
+          onCopyShareLink={handleCopyShareLink}
           onOpenLightbox={setLightboxAsset}
           onCancelJob={handleCancelJob}
           onRetryJob={handleRetryJob}
@@ -2252,6 +2442,7 @@ export function WorkspaceShell({
       <MediaLightbox
         asset={lightboxAsset}
         isAdmin={initialIsAdmin}
+        isShowcase={isShowcaseView}
         videoLoop={settings.videoLoop}
         onClose={() => setLightboxAsset(null)}
         onAnimate={handleAnimateAsset}
