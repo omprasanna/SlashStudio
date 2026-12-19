@@ -3,7 +3,10 @@ import { apiErrorResponse, type ApiErrorCode } from "@/lib/auth";
 import { sanitizeSecrets } from "./redact";
 import { AllProvidersExhaustedError, ProviderError } from "./types";
 
-export function toErrorEnvelope(error: unknown): {
+export function toErrorEnvelope(
+  error: unknown,
+  secrets: readonly (string | undefined | null)[] = []
+): {
   status: number;
   code: ApiErrorCode;
   message: string;
@@ -15,7 +18,7 @@ export function toErrorEnvelope(error: unknown): {
     return {
       status: error.httpStatus,
       code: "RATE_LIMIT_EXHAUSTED",
-      message: sanitizeSecrets(error.message),
+      message: sanitizeSecrets(error.message, secrets),
       provider: error.lastProvider ?? undefined,
       fallbackExhausted: true,
       exhaustedProviders: error.exhaustedProviders,
@@ -45,7 +48,7 @@ export function toErrorEnvelope(error: unknown): {
     return {
       status,
       code,
-      message: sanitizeSecrets(error.message),
+      message: sanitizeSecrets(error.message, secrets),
       provider: error.provider,
       fallbackExhausted: false,
     };
@@ -53,7 +56,7 @@ export function toErrorEnvelope(error: unknown): {
 
   const message =
     error instanceof Error
-      ? sanitizeSecrets(error.message)
+      ? sanitizeSecrets(error.message, secrets)
       : "Unexpected provider error.";
   return {
     status: 500,
@@ -63,8 +66,11 @@ export function toErrorEnvelope(error: unknown): {
   };
 }
 
-export function handleProviderRouteError(error: unknown): NextResponse {
-  const envelope = toErrorEnvelope(error);
+export function handleProviderRouteError(
+  error: unknown,
+  secrets: readonly (string | undefined | null)[] = []
+): NextResponse {
+  const envelope = toErrorEnvelope(error, secrets);
   return apiErrorResponse(envelope.code, envelope.message, envelope.status, {
     ...(envelope.provider ? { provider: envelope.provider } : {}),
     ...(envelope.fallbackExhausted !== undefined

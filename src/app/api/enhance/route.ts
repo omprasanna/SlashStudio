@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { apiErrorResponse, getRequestAuthContext } from "@/lib/auth";
 import { handleProviderRouteError } from "@/lib/providers/http";
+import { sanitizeSecrets } from "@/lib/providers/redact";
 import {
   MediaInputError,
   resolveImageInput,
@@ -129,7 +130,13 @@ export async function POST(request: Request) {
     if (err instanceof MediaInputError) {
       return apiErrorResponse(err.code, err.message, err.status);
     }
-    console.error("Failed to resolve attached image:", err);
+    console.error(
+      "Failed to resolve attached image:",
+      sanitizeSecrets(err instanceof Error ? err.message : String(err), [
+        auth.byok?.apiKey,
+        auth.byok?.accountId,
+      ])
+    );
     return apiErrorResponse(
       "PROVIDER_ERROR",
       "Unable to process the attached image.",
@@ -184,6 +191,9 @@ export async function POST(request: Request) {
       { status: 200, headers: { "Cache-Control": "no-store" } }
     );
   } catch (error) {
-    return handleProviderRouteError(error);
+    return handleProviderRouteError(error, [
+      auth.byok?.apiKey,
+      auth.byok?.accountId,
+    ]);
   }
 }

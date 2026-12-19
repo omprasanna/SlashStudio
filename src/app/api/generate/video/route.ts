@@ -190,7 +190,10 @@ export async function POST(request: Request) {
         preferredProvider,
       });
     } catch (error) {
-      return handleProviderRouteError(error);
+      return handleProviderRouteError(error, [
+        auth.byok?.apiKey,
+        auth.byok?.accountId,
+      ]);
     }
 
     const now = Date.now();

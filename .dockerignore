@@ -1,0 +1,25 @@
+# Dependencies & build output
+node_modules
+.next
+out
+build
+*.tsbuildinfo
+next-env.d.ts
+
+# Persistent data & secrets (never bake into image layers)
+data
+.env
+.env.local
+.env.*.local
+stitch_mcp.txt
+
+# VCS, IDE & local docs
+.git
+.gitignore
+.idea
+.freebuff
+handoff.md
+npm-debug.log*
+.DS_Store
+Thumbs.db
+README.md

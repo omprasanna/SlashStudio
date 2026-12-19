@@ -144,7 +144,10 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     request.signal.removeEventListener("abort", onRequestAbort);
-    return handleProviderRouteError(error);
+    return handleProviderRouteError(error, [
+      auth.byok?.apiKey,
+      auth.byok?.accountId,
+    ]);
   }
 
   const userMessageId = ulid();
@@ -314,7 +317,10 @@ export async function POST(request: Request) {
           })
         );
       } catch (error) {
-        const envelope = toErrorEnvelope(error);
+        const envelope = toErrorEnvelope(error, [
+          auth.byok?.apiKey,
+          auth.byok?.accountId,
+        ]);
         if (canPersistAssistant && fullText.length > 0 && !assistantPersisted) {
           try {
             persistAssistantMessage(

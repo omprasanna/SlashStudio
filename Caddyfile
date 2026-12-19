@@ -1,0 +1,28 @@
+{$SITE_ADDRESS:localhost} {
+	# Enforce 15MB request body limit for /animate image uploads (10MB file + multipart overhead)
+	request_body {
+		max_size 15MB
+	}
+
+	# Compress standard responses only; never buffer SSE streams or strip Range headers on media streams
+	@compressible {
+		not path /api/chat /api/chat/stream /api/jobs/stream /api/media/*
+	}
+	encode @compressible zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy app:3000 {
+		# NFR-01: Flush SSE chat tokens and /api/jobs/stream events immediately with zero buffering
+		flush_interval -1
+
+		# Overwrite client-supplied forwarding headers so TRUSTED_PROXY_HOPS=1 is spoof-proof
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up Host {host}
+	}
+}
