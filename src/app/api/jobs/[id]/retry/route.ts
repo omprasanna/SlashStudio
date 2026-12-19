@@ -9,7 +9,7 @@ import {
   refreshQueuePositions,
   registerJobByokCredentials,
   wakeJobWorker,
-} from "@/lib/jobs/worker";
+} from "@/lib/queue/videoWorker";
 import { DEFAULT_ADAPTER_REGISTRY } from "@/lib/providers/router";
 import { normalizeProviderId } from "@/lib/providers/types";
 

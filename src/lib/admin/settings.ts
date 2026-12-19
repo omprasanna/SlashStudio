@@ -9,6 +9,7 @@ import {
   isNotNull,
   lte,
   notExists,
+  or,
 } from "drizzle-orm";
 import {
   db,
@@ -75,7 +76,7 @@ export function getAdminSettings(): AdminSettings {
   const byKey = new Map(rows.map((row) => [row.key, row.value]));
 
   const rawRetention = parseSettingJson<unknown>(
-    byKey.get("video_retention_hours"),
+    byKey.get("video_retention_hours") ?? byKey.get("video_expiry_hours"),
     DEFAULT_ADMIN_SETTINGS.video_retention_hours
   );
   const video_retention_hours = isValidRetentionHours(rawRetention)
@@ -381,6 +382,7 @@ async function executeExpiredVideoCleanup(): Promise<{
     .select({
       id: mediaAssets.id,
       filePath: mediaAssets.filePath,
+      posterPath: mediaAssets.posterPath,
     })
     .from(mediaAssets)
     .where(
@@ -397,11 +399,12 @@ async function executeExpiredVideoCleanup(): Promise<{
     .all();
 
   // Recover rows that were claimed as `expired` in a previous run but whose
-  // file was never unlinked/size-cleared because the process stopped mid-way.
+  // file or poster was never unlinked/cleared because the process stopped mid-way.
   const staleClaimedRows = db
     .select({
       id: mediaAssets.id,
       filePath: mediaAssets.filePath,
+      posterPath: mediaAssets.posterPath,
     })
     .from(mediaAssets)
     .where(
@@ -410,7 +413,7 @@ async function executeExpiredVideoCleanup(): Promise<{
         eq(mediaAssets.status, "expired"),
         eq(mediaAssets.isPinned, false),
         eq(mediaAssets.isShowcase, false),
-        gt(mediaAssets.fileSizeBytes, 0),
+        or(gt(mediaAssets.fileSizeBytes, 0), isNotNull(mediaAssets.posterPath)),
         noShareLink()
       )
     )
@@ -459,13 +462,17 @@ async function executeExpiredVideoCleanup(): Promise<{
       }
     }
 
+    let primaryRemoved = false;
     try {
       const stat = await fs.stat(/*turbopackIgnore: true*/ targetPath);
       await fs.unlink(/*turbopackIgnore: true*/ targetPath);
       freedBytes += stat.size;
+      primaryRemoved = true;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT") {
+      if (code === "ENOENT") {
+        primaryRemoved = true;
+      } else {
         // Release a fresh claim on EACCES/EBUSY/EPERM/etc. so the row stays
         // eligible for a later cleanup retry. Stale claims remain `expired`
         // with a non-zero size so they are retried by the query above.
@@ -484,8 +491,31 @@ async function executeExpiredVideoCleanup(): Promise<{
       }
     }
 
+    let posterRemoved = true;
+    if (row.posterPath) {
+      const posterTargetPath = resolveSafeMediaPath(dirs.root, row.posterPath);
+      if (posterTargetPath && posterTargetPath !== targetPath) {
+        try {
+          const stat = await fs.stat(/*turbopackIgnore: true*/ posterTargetPath);
+          await fs.unlink(/*turbopackIgnore: true*/ posterTargetPath);
+          freedBytes += stat.size;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code !== "ENOENT") {
+            posterRemoved = false;
+          }
+        }
+      }
+    }
+
+    if (!primaryRemoved || !posterRemoved) {
+      // Primary video is already unlinked, so keep status = `expired` and
+      // leave fileSizeBytes > 0 so staleClaimedRows retries poster cleanup.
+      continue;
+    }
+
     db.update(mediaAssets)
-      .set({ fileSizeBytes: 0 })
+      .set({ fileSizeBytes: 0, posterPath: null })
       .where(
         and(eq(mediaAssets.id, row.id), eq(mediaAssets.status, "expired"))
       )

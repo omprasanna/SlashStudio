@@ -33,7 +33,7 @@ import {
   refreshQueuePositions,
   registerJobByokCredentials,
   wakeJobWorker,
-} from "@/lib/jobs/worker";
+} from "@/lib/queue/videoWorker";
 import type { VideoJobPayload } from "@/lib/jobs/types";
 
 interface GenerateVideoBody {
@@ -210,6 +210,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json(
       {
+        jobId,
         threadId: null,
         message: null,
         job: {
@@ -626,9 +627,11 @@ export async function POST(request: Request) {
   if (finalJob ?? savedJob) emitJobUpdate((finalJob ?? savedJob)!);
   wakeJobWorker();
 
+  const returnedJob = finalJob ?? savedJob;
   return NextResponse.json(
     {
-      job: finalJob ?? savedJob,
+      jobId: returnedJob?.id ?? jobId,
+      job: returnedJob,
       message: savedMessage,
       threadId,
     },

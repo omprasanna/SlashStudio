@@ -1,7 +1,7 @@
 import { asc, inArray } from "drizzle-orm";
 import { db, jobs } from "@/db";
 import { requireAdminResponse } from "@/lib/auth";
-import { subscribeToJobUpdates } from "@/lib/jobs/worker";
+import { subscribeToJobUpdates } from "@/lib/queue/videoWorker";
 import { toJobUpdateEvent } from "@/lib/jobs/types";
 
 export const dynamic = "force-dynamic";

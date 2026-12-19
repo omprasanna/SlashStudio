@@ -1,9 +1,3 @@
-type GlobalWithCleanupCron = typeof globalThis & {
-  __slashstudioCleanupTimer?: ReturnType<typeof setInterval>;
-};
-
-const CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
-
 export async function register() {
   if (
     process.env.NEXT_RUNTIME !== "nodejs" ||
@@ -30,18 +24,9 @@ export async function register() {
   const { bootstrapDatabase } = await import("@/db/bootstrap");
   bootstrapDatabase();
 
-  const { initializeJobWorker } = await import("@/lib/jobs/worker");
+  const { initializeJobWorker } = await import("@/lib/queue/videoWorker");
   initializeJobWorker();
 
-  const globalForCron = globalThis as GlobalWithCleanupCron;
-  if (!globalForCron.__slashstudioCleanupTimer) {
-    const { runExpiredVideoCleanup } = await import("@/lib/admin/settings");
-    const timer = setInterval(() => {
-      void runExpiredVideoCleanup().catch((error) => {
-        console.error("[cleanup] Hourly expired-video cleanup failed:", error);
-      });
-    }, CLEANUP_INTERVAL_MS);
-    timer.unref();
-    globalForCron.__slashstudioCleanupTimer = timer;
-  }
+  const { startHourlyCleanupCron } = await import("@/lib/queue/cleanupCron");
+  startHourlyCleanupCron();
 }

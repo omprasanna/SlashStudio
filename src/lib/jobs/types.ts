@@ -19,10 +19,13 @@ export interface JobUpdateEvent {
   id: string;
   status: Job["status"];
   providerUsed: string | null;
+  modelUsed: string | null;
   queuePosition: number | null;
   progressMessage: string | null;
   mediaAssetId: string | null;
   errorMessage: string | null;
+  startedAt: number | null;
+  elapsedSec: number | null;
 }
 
 export function parseJobPayload(raw: string): VideoJobPayload | null {
@@ -47,19 +50,31 @@ export function toJobUpdateEvent(
     | "id"
     | "status"
     | "providerUsed"
+    | "modelUsed"
     | "queuePosition"
     | "progressMessage"
     | "mediaAssetId"
     | "errorMessage"
+    | "startedAt"
+    | "completedAt"
   >
 ): JobUpdateEvent {
+  const endMs = job.completedAt ?? Date.now();
+  const elapsedSec =
+    typeof job.startedAt === "number"
+      ? Math.max(0, Math.floor((endMs - job.startedAt) / 1000))
+      : null;
+
   return {
     id: job.id,
     status: job.status,
     providerUsed: job.providerUsed,
+    modelUsed: job.modelUsed,
     queuePosition: job.queuePosition,
     progressMessage: job.progressMessage,
     mediaAssetId: job.mediaAssetId,
     errorMessage: job.errorMessage,
+    startedAt: job.startedAt,
+    elapsedSec,
   };
 }

@@ -23,6 +23,7 @@
     "drizzle-orm": "latest",
     "lucide-react": "latest",
     "next": "latest",
+    "node-cron": "^4.6.0",
     "react": "latest",
     "react-dom": "latest",
     "tailwind-merge": "latest",

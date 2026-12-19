@@ -7,7 +7,10 @@ import {
   getRequestAuthContext,
   requireAdminResponse,
 } from "@/lib/auth";
-import { abortJobExecution, refreshQueuePositions } from "@/lib/jobs/worker";
+import {
+  abortJobExecution,
+  refreshQueuePositions,
+} from "@/lib/queue/videoWorker";
 import { serializeAdminAsset, serializePublicAsset } from "@/lib/media/access";
 
 export async function GET(

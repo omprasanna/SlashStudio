@@ -6,7 +6,7 @@ import {
   abortJobExecution,
   emitJobUpdate,
   refreshQueuePositions,
-} from "@/lib/jobs/worker";
+} from "@/lib/queue/videoWorker";
 
 export async function POST(
   request: Request,
