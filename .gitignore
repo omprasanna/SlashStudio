@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Next.js build output
+.next/
+out/
+build/
+*.tsbuildinfo
+next-env.d.ts
+
+# Local SQLite database & generated media
+data/
+
+# Environment secrets
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Local MCP config secrets
+stitch_mcp.txt
+
+# Debug & OS files
+npm-debug.log*
+.DS_Store
+Thumbs.db
