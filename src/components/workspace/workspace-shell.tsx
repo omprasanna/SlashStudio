@@ -1270,16 +1270,21 @@ export function WorkspaceShell({
         }
       }
 
-      if (data.autoPinned && !asset.isPinned) {
-        syncAssetAcrossState({ ...asset, isPinned: true, expiresAt: null });
-      }
+      syncAssetAcrossState({
+        ...asset,
+        shareSlug: data.slug,
+        shareUrl: data.url,
+        isPinned: data.autoPinned ? true : asset.isPinned,
+        expiresAt: data.autoPinned ? null : asset.expiresAt,
+      });
 
       if (copied) {
         showNotice(
           "success",
           data.autoPinned
-            ? `Copied share link (${data.url}) and auto-pinned asset.`
-            : `Copied share link (${data.url}).`
+            ? `Copied ${fullUrl} and auto-pinned asset.`
+            : `Copied ${fullUrl}.`,
+          { href: data.url, label: "Open Link" }
         );
       } else {
         showNotice(

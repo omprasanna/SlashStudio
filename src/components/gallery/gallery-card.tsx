@@ -347,9 +347,9 @@ export function GalleryCard({
 
         {/* Top-right status / Pin control */}
         <div className="absolute right-2 top-2 flex items-center gap-1.5">
-          {isVideo && asset.isPinned && asset.shareSlug ? (
+          {asset.shareSlug ? (
             <span className="pointer-events-none rounded bg-primary/90 px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground backdrop-blur-sm">
-              Pinned • Shared
+              {asset.isPinned ? "Pinned • Shared" : "Shared"}
             </span>
           ) : expiryText ? (
             <span className="pointer-events-none inline-flex items-center gap-1 rounded border border-status-warning/40 bg-status-warning/20 px-1.5 py-0.5 font-mono text-[10px] font-medium text-status-warning backdrop-blur-sm tabular-nums">
@@ -383,7 +383,7 @@ export function GalleryCard({
             </button>
           )}
 
-          {!isVideo && isShowcaseMode && asset.isPinned && (
+          {!isVideo && isShowcaseMode && asset.isPinned && !asset.shareSlug && (
             <span className="pointer-events-none rounded border border-primary/40 bg-accent/90 px-1.5 py-0.5 text-[10px] font-medium text-accent-foreground backdrop-blur-sm">
               Pinned
             </span>
@@ -401,15 +401,26 @@ export function GalleryCard({
       {/* Footer Actions */}
       <div className="mt-auto flex items-center justify-between gap-1.5 border-t border-border p-2">
         {/* Left primary slot */}
-        <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {!isVideo && canAnimate ? (
-            <Link
-              href={`/?animate=${encodeURIComponent(asset.id)}`}
-              className="inline-flex items-center gap-1 rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <Sparkles className="h-3 w-3" strokeWidth={1.6} />
-              <span>Animate</span>
-            </Link>
+            <>
+              <Link
+                href={`/?animate=${encodeURIComponent(asset.id)}`}
+                className="inline-flex shrink-0 items-center gap-1 rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Sparkles className="h-3 w-3" strokeWidth={1.6} />
+                <span>Animate</span>
+              </Link>
+              {asset.shareUrl && (
+                <Link
+                  href={asset.shareUrl}
+                  title={`Open shared page ${asset.shareUrl}`}
+                  className="truncate font-mono text-[10.5px] text-muted-foreground transition-colors hover:text-primary"
+                >
+                  {asset.shareUrl}
+                </Link>
+              )}
+            </>
           ) : asset.shareUrl ? (
             <Link
               href={asset.shareUrl}

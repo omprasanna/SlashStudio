@@ -98,7 +98,12 @@ function getWorkspaceServerData(
       .orderBy(desc(mediaAssets.createdAt))
       .limit(24)
       .all();
-    initialAllMedia = mediaRows.map((row) => serializeAdminAsset(row));
+    const mediaShareSlugs = getShareSlugMap(mediaRows.map((row) => row.id));
+    initialAllMedia = mediaRows.map((row) =>
+      serializeAdminAsset(row, {
+        shareSlug: mediaShareSlugs.get(row.id) ?? null,
+      })
+    );
 
     if (
       requestedThreadId &&
@@ -130,11 +135,18 @@ function getWorkspaceServerData(
         .orderBy(asc(jobs.createdAt), asc(jobs.id))
         .all();
 
+      const threadShareSlugs = getShareSlugMap(
+        threadAssets.map((asset) => asset.id)
+      );
       const assetsByMessageId = new Map<string, WorkspaceMediaAsset[]>();
       for (const asset of threadAssets) {
         if (!asset.messageId) continue;
         const list = assetsByMessageId.get(asset.messageId) ?? [];
-        list.push(serializeAdminAsset(asset));
+        list.push(
+          serializeAdminAsset(asset, {
+            shareSlug: threadShareSlugs.get(asset.id) ?? null,
+          })
+        );
         assetsByMessageId.set(asset.messageId, list);
       }
 

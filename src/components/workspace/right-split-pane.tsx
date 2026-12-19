@@ -110,6 +110,7 @@ function GalleryTile({
     !isExpired &&
     !asset.isPinned &&
     !asset.isShowcase &&
+    !asset.shareSlug &&
     asset.expiresAt
       ? formatExpiryCountdown(asset.expiresAt, nowMs)
       : null;
@@ -283,20 +284,44 @@ function GalleryTile({
               )}
             </button>
           </div>
-        ) : isVideo ? (
-          <Film
-            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-            strokeWidth={1.5}
-          />
         ) : (
-          <button
-            type="button"
-            onClick={() => onAnimateAsset(asset)}
-            className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-border bg-panel px-1.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary"
-          >
-            <Sparkles className="h-3 w-3 text-primary" strokeWidth={1.5} />
-            <span>Animate</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {isAdmin && !isExpired && onCopyShareLink && (
+              <button
+                type="button"
+                disabled={shareBusy}
+                onClick={(e) => void handleShare(e)}
+                aria-label="Copy Share Link"
+                title={shareCopied ? "Copied!" : "Copy Share Link"}
+                className={`inline-flex h-6 w-6 items-center justify-center rounded-[5px] transition-colors hover:bg-surface-hover disabled:opacity-50 ${
+                  shareCopied
+                    ? "text-status-ready"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {shareCopied ? (
+                  <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
+                ) : (
+                  <Link2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                )}
+              </button>
+            )}
+            {isVideo ? (
+              <Film
+                className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                strokeWidth={1.5}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => onAnimateAsset(asset)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-border bg-panel px-1.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary"
+              >
+                <Sparkles className="h-3 w-3 text-primary" strokeWidth={1.5} />
+                <span>Animate</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>

@@ -20,8 +20,9 @@ data/
 # Local MCP config secrets
 stitch_mcp.txt
 
-# Debug & OS files
+# Debug, IDE & OS files
 npm-debug.log*
 .DS_Store
 Thumbs.db
+.idea/
 handoff.md

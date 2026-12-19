@@ -45,6 +45,8 @@ interface GalleryNotice {
   id: number;
   tone: "success" | "error" | "info";
   message: string;
+  href?: string;
+  actionLabel?: string;
 }
 
 function formatBytes(bytes: number): string {
@@ -172,17 +174,27 @@ export function GalleryShell({
   }, []);
 
   const showNotice = React.useCallback(
-    (tone: GalleryNotice["tone"], message: string) => {
+    (
+      tone: GalleryNotice["tone"],
+      message: string,
+      action?: { href: string; label: string }
+    ) => {
       noticeSeqRef.current += 1;
       const nextId = noticeSeqRef.current;
-      setNotice({ id: nextId, tone, message });
+      setNotice({
+        id: nextId,
+        tone,
+        message,
+        href: action?.href,
+        actionLabel: action?.label,
+      });
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
       }
       noticeTimerRef.current = window.setTimeout(() => {
         noticeTimerRef.current = null;
         setNotice((curr) => (curr?.id === nextId ? null : curr));
-      }, 3600);
+      }, 4200);
     },
     []
   );
@@ -503,9 +515,10 @@ export function GalleryShell({
           copied ? "success" : "info",
           copied
             ? data.autoPinned
-              ? `Copied ${data.url} and auto-pinned asset.`
-              : `Copied share link (${data.url}).`
-            : `Share link created: ${fullUrl}`
+              ? `Copied ${fullUrl} and auto-pinned asset.`
+              : `Copied share link (${fullUrl}).`
+            : `Share link created: ${fullUrl}`,
+          { href: data.url, label: "Open Share" }
         );
         return copied;
       } catch {
@@ -807,14 +820,24 @@ export function GalleryShell({
               )}
               <span className="truncate">{notice.message}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              aria-label="Dismiss notification"
-              className="rounded p-0.5 opacity-80 hover:opacity-100"
-            >
-              <X className="h-3.5 w-3.5" strokeWidth={1.6} />
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              {notice.href && notice.actionLabel && (
+                <Link
+                  href={notice.href}
+                  className="rounded border border-current/30 px-2 py-0.5 text-[11px] font-medium hover:bg-white/10"
+                >
+                  {notice.actionLabel}
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                aria-label="Dismiss notification"
+                className="rounded p-0.5 opacity-80 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+              </button>
+            </div>
           </div>
         )}
 

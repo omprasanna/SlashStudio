@@ -84,7 +84,7 @@ export function getAdminSettings(): AdminSettings {
     : DEFAULT_ADMIN_SETTINGS.video_retention_hours;
 
   const rawAutoPin = parseSettingJson<unknown>(
-    byKey.get("auto_pin_shared_links"),
+    byKey.get("auto_pin_shared_links") ?? byKey.get("auto_pin_shared"),
     DEFAULT_ADMIN_SETTINGS.auto_pin_shared_links
   );
   const auto_pin_shared_links =

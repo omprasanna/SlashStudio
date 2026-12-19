@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { parseTrustedProxyHops } from "@/lib/auth/rate-limit";
 import { getPublicShareBySlug } from "@/lib/share/service";
+import { PublicShareView } from "@/components/share/public-share-view";
 
 export const dynamic = "force-dynamic";
 
@@ -14,26 +14,6 @@ interface SharePageProps {
 function truncate(value: string, maxLength: number): string {
   if (value.length <= maxLength) return value;
   return `${value.slice(0, maxLength).trim()}...`;
-}
-
-function formatAspectRatio(
-  width: number | null,
-  height: number | null
-): string | null {
-  if (
-    typeof width !== "number" ||
-    typeof height !== "number" ||
-    !Number.isInteger(width) ||
-    !Number.isInteger(height) ||
-    width <= 0 ||
-    height <= 0
-  ) {
-    return null;
-  }
-  const gcd = (a: number, b: number): number =>
-    b === 0 ? a : gcd(b, a % b);
-  const divisor = gcd(width, height);
-  return `${width / divisor}:${height / divisor}`;
 }
 
 function parseConfiguredBaseUrl(raw: string | undefined): string | null {
@@ -138,17 +118,17 @@ async function resolveBaseUrl(): Promise<string | null> {
   return null;
 }
 
-function resolveAbsoluteMediaUrl(
-  imagePath: string | null,
+function resolveAbsoluteUrl(
+  relativePath: string | null,
   baseUrl: string | null
 ): string | null {
-  if (!imagePath) return null;
-  if (!baseUrl) return imagePath;
+  if (!relativePath) return null;
+  if (!baseUrl) return relativePath;
 
   try {
-    return new URL(imagePath, baseUrl).toString();
+    return new URL(relativePath, baseUrl).toString();
   } catch {
-    return imagePath;
+    return relativePath;
   }
 }
 
@@ -160,29 +140,63 @@ export async function generateMetadata({
   if (!share) {
     return {
       title: "Share not found — SlashStudio",
+      description: "This shared link does not exist or is no longer available.",
       robots: { index: false, follow: false },
     };
   }
 
   const mediaLabel = share.type === "video" ? "video" : "image";
-  const title = share.prompt
-    ? `${truncate(share.prompt, 60)} — SlashStudio`
+  const safePrompt = share.showPrompt
+    ? (share.enhancedPrompt ?? share.originalPrompt ?? share.prompt)
+    : null;
+  const title = safePrompt
+    ? `${truncate(safePrompt, 60)} — SlashStudio`
     : `Shared ${mediaLabel} — SlashStudio`;
-  const description =
-    share.prompt ?? `Shared ${mediaLabel} created with SlashStudio.`;
+  const description = safePrompt
+    ? truncate(safePrompt, 200)
+    : `Shared ${mediaLabel} created with SlashStudio.`;
+
   const baseUrl = await resolveBaseUrl();
+  const canonicalUrl = resolveAbsoluteUrl(`/s/${share.slug}`, baseUrl);
   const imagePath = share.type === "video" ? share.posterUrl : share.mediaUrl;
-  const absoluteImage = resolveAbsoluteMediaUrl(imagePath, baseUrl);
+  const absoluteImage = resolveAbsoluteUrl(imagePath, baseUrl);
+  const absoluteVideo =
+    share.type === "video" ? resolveAbsoluteUrl(share.mediaUrl, baseUrl) : null;
 
   return {
     title,
     description,
     openGraph: {
+      siteName: "SlashStudio",
       title,
       description,
       type: share.type === "video" ? "video.other" : "website",
+      ...(canonicalUrl ? { url: canonicalUrl } : {}),
       ...(absoluteImage
-        ? { images: [{ url: absoluteImage, alt: share.prompt ?? title }] }
+        ? {
+            images: [
+              {
+                url: absoluteImage,
+                alt: safePrompt ? truncate(safePrompt, 160) : title,
+                ...(share.width && share.height
+                  ? { width: share.width, height: share.height }
+                  : {}),
+              },
+            ],
+          }
+        : {}),
+      ...(absoluteVideo
+        ? {
+            videos: [
+              {
+                url: absoluteVideo,
+                type: share.mimeType,
+                ...(share.width && share.height
+                  ? { width: share.width, height: share.height }
+                  : {}),
+              },
+            ],
+          }
         : {}),
     },
     twitter: {
@@ -201,149 +215,12 @@ export default async function SharePage({ params }: SharePageProps) {
     notFound();
   }
 
-  const isVideo = share.type === "video";
-  const aspectRatio = formatAspectRatio(share.width, share.height);
-  const createdLabel = new Date(share.createdAt).toLocaleDateString("en-US", {
+  const formattedDate = new Intl.DateTimeFormat("en-US", {
     year: "numeric",
     month: "short",
     day: "numeric",
-  });
+    timeZone: "UTC",
+  }).format(new Date(share.createdAt));
 
-  return (
-    <main className="min-h-dvh bg-background text-foreground">
-      <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-4 py-6 sm:px-6">
-        <header className="flex items-center justify-between gap-4">
-          <Link
-            href="/"
-            className="text-sm font-semibold tracking-tight text-foreground transition-opacity hover:opacity-80"
-          >
-            SlashStudio
-          </Link>
-          <span className="rounded-full border border-border px-3 py-1 text-xs text-muted-foreground">
-            {isVideo ? "Shared Video" : "Shared Image"}
-          </span>
-        </header>
-
-        <section className="flex flex-1 flex-col items-center justify-center gap-6 py-8">
-          <div className="w-full overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
-            {isVideo ? (
-              <video
-                src={share.mediaUrl}
-                poster={share.posterUrl ?? undefined}
-                controls
-                loop
-                playsInline
-                className="max-h-[75dvh] w-full bg-black object-contain"
-              />
-            ) : (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={share.mediaUrl}
-                alt={share.prompt ?? "Shared image"}
-                className="max-h-[75dvh] w-full object-contain"
-              />
-            )}
-          </div>
-
-          <div className="flex w-full flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              {share.providerUsed && (
-                <span className="rounded-full border border-border bg-card px-3 py-1">
-                  {share.providerUsed}
-                </span>
-              )}
-              {share.modelUsed && (
-                <span className="max-w-[260px] truncate rounded-full border border-border bg-card px-3 py-1">
-                  {share.modelUsed}
-                </span>
-              )}
-              {aspectRatio && (
-                <span className="rounded-full border border-border bg-card px-3 py-1">
-                  {aspectRatio}
-                </span>
-              )}
-              <span>{createdLabel}</span>
-            </div>
-
-            <a
-              href={share.mediaUrl}
-              download
-              className="inline-flex items-center justify-center rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-            >
-              Download
-            </a>
-          </div>
-
-          {share.prompt && (
-            <details
-              className="w-full rounded-xl border border-border bg-card p-4 text-sm"
-              open
-            >
-              <summary className="cursor-pointer select-none font-medium">
-                Prompt Info
-              </summary>
-              <div className="mt-3 space-y-3 text-muted-foreground">
-                <div>
-                  <p className="text-xs font-medium uppercase tracking-wide">
-                    Prompt
-                  </p>
-                  <p className="mt-1 whitespace-pre-wrap text-foreground">
-                    {share.prompt}
-                  </p>
-                </div>
-                <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-                  {share.providerUsed && (
-                    <div>
-                      <dt className="font-medium uppercase tracking-wide">
-                        Provider
-                      </dt>
-                      <dd className="mt-0.5 text-foreground">
-                        {share.providerUsed}
-                      </dd>
-                    </div>
-                  )}
-                  {share.modelUsed && (
-                    <div>
-                      <dt className="font-medium uppercase tracking-wide">
-                        Model
-                      </dt>
-                      <dd className="mt-0.5 break-words text-foreground">
-                        {share.modelUsed}
-                      </dd>
-                    </div>
-                  )}
-                  {share.width && share.height && (
-                    <div>
-                      <dt className="font-medium uppercase tracking-wide">
-                        Dimensions
-                      </dt>
-                      <dd className="mt-0.5 text-foreground">
-                        {share.width} × {share.height}
-                      </dd>
-                    </div>
-                  )}
-                  {aspectRatio && (
-                    <div>
-                      <dt className="font-medium uppercase tracking-wide">
-                        Aspect Ratio
-                      </dt>
-                      <dd className="mt-0.5 text-foreground">
-                        {aspectRatio}
-                      </dd>
-                    </div>
-                  )}
-                </dl>
-              </div>
-            </details>
-          )}
-        </section>
-
-        <footer className="border-t border-border pt-4 text-center text-xs text-muted-foreground">
-          <Link href="/" className="transition-opacity hover:opacity-80">
-            Built with SlashStudio
-          </Link>
-        </footer>
-      </div>
-    </main>
-  );
+  return <PublicShareView share={share} formattedDate={formattedDate} />;
 }

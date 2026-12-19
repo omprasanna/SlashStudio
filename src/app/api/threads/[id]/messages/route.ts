@@ -49,9 +49,7 @@ export async function GET(
           asset.type !== "upload"
     );
 
-  const shareSlugByAssetId = !auth.isAdmin
-    ? getShareSlugMap(assets.map((a) => a.id))
-    : null;
+  const shareSlugByAssetId = getShareSlugMap(assets.map((a) => a.id));
 
   const threadJobs = auth.isAdmin
     ? db
@@ -79,10 +77,14 @@ export async function GET(
     return {
       ...msg,
       mediaAssets: auth.isAdmin
-        ? messageAssets.map((asset) => serializeAdminAsset(asset))
+        ? messageAssets.map((asset) =>
+            serializeAdminAsset(asset, {
+              shareSlug: shareSlugByAssetId.get(asset.id) ?? null,
+            })
+          )
         : messageAssets.map((asset) =>
             serializePublicAsset(asset, {
-              shareSlug: shareSlugByAssetId?.get(asset.id) ?? null,
+              shareSlug: shareSlugByAssetId.get(asset.id) ?? null,
               publicThreadId: thread.id,
               publicMessageId: asset.messageId,
             })
