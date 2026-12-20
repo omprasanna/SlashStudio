@@ -30,6 +30,12 @@ RUN mkdir -p /app/public && npm run build
 FROM node:22-alpine AS runner
 WORKDIR /app
 
+LABEL org.opencontainers.image.title="SlashStudio" \
+      org.opencontainers.image.description="Self-hosted, zero-credit-card multimodal AI workspace (chat, image, video) backed by SQLite" \
+      org.opencontainers.image.url="https://github.com/omprasanna/SlashStudio" \
+      org.opencontainers.image.source="https://github.com/omprasanna/SlashStudio" \
+      org.opencontainers.image.licenses="MIT"
+
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000 \

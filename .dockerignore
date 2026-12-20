@@ -15,6 +15,7 @@ stitch_mcp.txt
 
 # VCS, IDE & local docs
 .git
+.github
 .gitignore
 .idea
 .freebuff
