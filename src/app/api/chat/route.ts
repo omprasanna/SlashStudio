@@ -1,10 +1,12 @@
 import { asc, eq } from "drizzle-orm";
 import { ulid } from "ulid";
-import { db, messages, sqlite, threads } from "@/db";
+import { firstRow, getDb, messages, threads } from "@/db";
 import { apiErrorResponse, getRequestAuthContext } from "@/lib/auth";
 import { handleProviderRouteError, toErrorEnvelope } from "@/lib/providers/http";
 import { routeTextStream } from "@/lib/providers/router";
 import type { TextMessage, TextStreamChunk } from "@/lib/providers/types";
+
+export const maxDuration = 300;
 
 interface ChatRequestBody {
   threadId?: string;
@@ -79,25 +81,27 @@ export async function POST(request: Request) {
   let threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
   let conversationMessages: TextMessage[] = normalizeHistory(body.history);
   let pendingThread: { id: string; title: string; createdAt: number } | null = null;
+  const db = getDb();
 
   if (!isEphemeralByok && auth.isAdmin) {
     const now = Date.now();
     if (threadId) {
-      const existingThread = db
-        .select()
-        .from(threads)
-        .where(eq(threads.id, threadId))
-        .get();
+      const existingThread = firstRow(
+        await db
+          .select()
+          .from(threads)
+          .where(eq(threads.id, threadId))
+          .limit(1)
+      );
       if (!existingThread) {
         return apiErrorResponse("NOT_FOUND", "Thread not found.", 404);
       }
       if (conversationMessages.length === 0) {
-        const storedRows = db
+        const storedRows = await db
           .select({ role: messages.role, content: messages.content })
           .from(messages)
           .where(eq(messages.threadId, threadId))
-          .orderBy(asc(messages.createdAt))
-          .all();
+          .orderBy(asc(messages.createdAt));
         conversationMessages = storedRows
           .filter(
             (r): r is { role: "user" | "assistant"; content: string } =>
@@ -116,7 +120,7 @@ export async function POST(request: Request) {
     }
   }
 
-  // Strictly preserve the exact user message (Hard Constraint #1: never auto-enhance).
+  // Strictly preserve the exact user message (never auto-enhance).
   const requestMessages: TextMessage[] = [
     ...conversationMessages,
     { role: "user", content: userMessage },
@@ -157,30 +161,30 @@ export async function POST(request: Request) {
 
   if (!isEphemeralByok && auth.isAdmin && threadId) {
     const now = Date.now();
-    const saveUserMsg = sqlite.transaction(() => {
-      if (pendingThread) {
-        db.insert(threads)
-          .values({
+    try {
+      const saved = await db.transaction(async (tx) => {
+        if (pendingThread) {
+          await tx.insert(threads).values({
             id: pendingThread.id,
             title: pendingThread.title,
             isShowcase: false,
             createdAt: pendingThread.createdAt,
             updatedAt: pendingThread.createdAt,
-          })
-          .run();
-      } else {
-        const stillExists = db
-          .select({ id: threads.id })
-          .from(threads)
-          .where(eq(threads.id, threadId))
-          .get();
-        if (!stillExists) {
-          return false;
+          });
+        } else {
+          const stillExists = firstRow(
+            await tx
+              .select({ id: threads.id })
+              .from(threads)
+              .where(eq(threads.id, threadId))
+              .limit(1)
+          );
+          if (!stillExists) {
+            return false;
+          }
         }
-      }
 
-      db.insert(messages)
-        .values({
+        await tx.insert(messages).values({
           id: userMessageId,
           threadId,
           role: "user",
@@ -193,25 +197,23 @@ export async function POST(request: Request) {
           modelUsed: null,
           fallbackReason: null,
           createdAt: now,
-        })
-        .run();
+        });
 
-      db.update(threads)
-        .set({ updatedAt: now })
-        .where(eq(threads.id, threadId))
-        .run();
-      return true;
-    });
+        await tx
+          .update(threads)
+          .set({ updatedAt: now })
+          .where(eq(threads.id, threadId));
+        return true;
+      });
 
-    try {
-      const saved = saveUserMsg();
       if (!saved) {
         request.signal.removeEventListener("abort", onRequestAbort);
         streamAbortController.abort();
         await routed.stream[Symbol.asyncIterator]().return?.().catch(() => {});
         return apiErrorResponse("NOT_FOUND", "Thread not found.", 404);
       }
-    } catch {
+    } catch (err) {
+      console.error("[chat] Failed to persist user message:", err);
       request.signal.removeEventListener("abort", onRequestAbort);
       streamAbortController.abort();
       await routed.stream[Symbol.asyncIterator]().return?.().catch(() => {});
@@ -230,15 +232,16 @@ export async function POST(request: Request) {
   const canPersistAssistant =
     !isEphemeralByok && auth.isAdmin && Boolean(threadId);
 
-  const persistAssistantMessage = (
+  const persistAssistantMessage = async (
     content: string,
     fallbackReason: string | null
-  ) => {
+  ): Promise<void> => {
     if (!canPersistAssistant || assistantPersisted || !threadId) return;
+    assistantPersisted = true;
     const doneAt = Date.now();
-    const saveAssistantMsg = sqlite.transaction(() => {
-      db.insert(messages)
-        .values({
+    try {
+      await db.transaction(async (tx) => {
+        await tx.insert(messages).values({
           id: assistantMessageId,
           threadId,
           role: "assistant",
@@ -251,16 +254,17 @@ export async function POST(request: Request) {
           modelUsed: routed.model,
           fallbackReason,
           createdAt: doneAt,
-        })
-        .run();
+        });
 
-      db.update(threads)
-        .set({ updatedAt: doneAt })
-        .where(eq(threads.id, threadId))
-        .run();
-    });
-    saveAssistantMsg();
-    assistantPersisted = true;
+        await tx
+          .update(threads)
+          .set({ updatedAt: doneAt })
+          .where(eq(threads.id, threadId));
+      });
+    } catch (err) {
+      assistantPersisted = false;
+      throw err;
+    }
   };
 
   const combineFallbackReason = (errorMessage?: string): string | null => {
@@ -308,7 +312,7 @@ export async function POST(request: Request) {
         }
 
         if (canPersistAssistant) {
-          persistAssistantMessage(fullText, routed.fallbackReason);
+          await persistAssistantMessage(fullText, routed.fallbackReason);
         }
 
         controller.enqueue(
@@ -325,7 +329,7 @@ export async function POST(request: Request) {
         ]);
         if (canPersistAssistant && fullText.length > 0 && !assistantPersisted) {
           try {
-            persistAssistantMessage(
+            await persistAssistantMessage(
               fullText,
               combineFallbackReason(envelope.message)
             );
@@ -365,13 +369,13 @@ export async function POST(request: Request) {
         }
       }
     },
-    cancel() {
+    async cancel() {
       clientDisconnected = true;
       request.signal.removeEventListener("abort", onRequestAbort);
       streamAbortController.abort();
       if (canPersistAssistant && fullText.length > 0 && !assistantPersisted) {
         try {
-          persistAssistantMessage(
+          await persistAssistantMessage(
             fullText,
             combineFallbackReason(
               "Client disconnected before the response finished."
@@ -384,10 +388,7 @@ export async function POST(request: Request) {
       const iterator = activeIterator;
       if (iterator?.return) {
         try {
-          const result = iterator.return();
-          if (result && typeof result.catch === "function") {
-            void result.catch(() => {});
-          }
+          await iterator.return();
         } catch {
           // Ignore iterator cleanup failures.
         }

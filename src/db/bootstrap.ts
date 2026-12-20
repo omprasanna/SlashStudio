@@ -1,6 +1,5 @@
-import { db, sqlite, systemSettings } from "./index";
-import { BASELINE_SCHEMA_SQL } from "./migrations";
-import { ensureMediaDirectories, getDatabasePath, type MediaDirectories } from "./paths";
+import { getDb, getPool, systemSettings } from "./index";
+import { BASELINE_SCHEMA_STATEMENTS } from "./migrations";
 
 export const DEFAULT_SYSTEM_SETTINGS = [
   {
@@ -18,30 +17,27 @@ export const DEFAULT_SYSTEM_SETTINGS = [
 ] as const;
 
 export interface BootstrapResult {
-  dbPath: string;
-  mediaDirs: MediaDirectories;
   seeded: boolean;
 }
 
-export function bootstrapDatabase(): BootstrapResult {
-  const mediaDirs = ensureMediaDirectories();
-  const dbPath = getDatabasePath();
+export async function bootstrapDatabase(): Promise<BootstrapResult> {
+  const pool = getPool();
+  for (const statement of BASELINE_SCHEMA_STATEMENTS) {
+    await pool.query(statement);
+  }
 
-  // Apply the baseline schema idempotently so fresh databases have all tables
-  // and existing databases are left untouched.
-  sqlite.exec(BASELINE_SCHEMA_SQL);
-
+  const db = getDb();
   const now = Date.now();
   for (const setting of DEFAULT_SYSTEM_SETTINGS) {
-    db.insert(systemSettings)
+    await db
+      .insert(systemSettings)
       .values({
         key: setting.key,
         value: setting.value,
         updatedAt: now,
       })
-      .onConflictDoNothing()
-      .run();
+      .onConflictDoNothing();
   }
 
-  return { dbPath, mediaDirs, seeded: true };
+  return { seeded: true };
 }

@@ -4,6 +4,7 @@ import {
   count,
   desc,
   eq,
+  ilike,
   inArray,
   isNotNull,
   ne,
@@ -12,7 +13,13 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
-import { db, mediaAssets, shareLinks, threads } from "@/db";
+import {
+  firstRow,
+  getDb,
+  mediaAssets,
+  shareLinks,
+  threads,
+} from "@/db";
 import { getAdminSettings } from "@/lib/admin/settings";
 import {
   serializeAdminAsset,
@@ -53,7 +60,12 @@ export interface GalleryQueryResult {
   showcaseEnabled: boolean;
 }
 
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
 function buildExpiringSoonPredicate(): SQL {
+  const db = getDb();
   return and(
     eq(mediaAssets.type, "video"),
     eq(mediaAssets.status, "active"),
@@ -69,16 +81,20 @@ function buildExpiringSoonPredicate(): SQL {
   )!;
 }
 
-function getAdminExpiringSoonCount(): number {
-  const row = db
-    .select({ total: count() })
-    .from(mediaAssets)
-    .where(buildExpiringSoonPredicate())
-    .get();
-  return row?.total ?? 0;
+async function getAdminExpiringSoonCount(): Promise<number> {
+  const db = getDb();
+  const row = firstRow(
+    await db
+      .select({ total: count() })
+      .from(mediaAssets)
+      .where(buildExpiringSoonPredicate())
+  );
+  return Number(row?.total ?? 0);
 }
 
-export function normalizeGalleryType(raw: string | null | undefined): GalleryTypeFilter {
+export function normalizeGalleryType(
+  raw: string | null | undefined
+): GalleryTypeFilter {
   if (raw === "image" || raw === "video" || raw === "upload") {
     return raw;
   }
@@ -93,18 +109,25 @@ export function normalizeGalleryScopeFilter(
   return "all";
 }
 
-export function normalizeGallerySort(raw: string | null | undefined): GallerySortOrder {
+export function normalizeGallerySort(
+  raw: string | null | undefined
+): GallerySortOrder {
   if (raw === "oldest") return "oldest";
   if (raw === "expiring") return "expiring";
   return "newest";
 }
 
-export function queryGalleryMedia(params: GalleryQueryParams): GalleryQueryResult {
-  const adminSettings = getAdminSettings();
+export async function queryGalleryMedia(
+  params: GalleryQueryParams
+): Promise<GalleryQueryResult> {
+  const db = getDb();
+  const adminSettings = await getAdminSettings();
   const showcaseEnabled = adminSettings.showcase_enabled;
 
   const page =
-    typeof params.page === "number" && Number.isSafeInteger(params.page) && params.page > 0
+    typeof params.page === "number" &&
+    Number.isSafeInteger(params.page) &&
+    params.page > 0
       ? Math.min(params.page, MAX_GALLERY_PAGE)
       : 1;
   const pageSize =
@@ -116,13 +139,14 @@ export function queryGalleryMedia(params: GalleryQueryParams): GalleryQueryResul
 
   const type = params.type ?? "all";
   const wantPinned = params.filter === "pinned" || params.pinned === true;
-  const wantExpiring = params.filter === "expiring" || params.expiringSoon === true;
+  const wantExpiring =
+    params.filter === "expiring" || params.expiringSoon === true;
   const sort: GallerySortOrder = params.isAdmin
     ? (params.sort ?? "newest")
     : params.sort === "oldest"
       ? "oldest"
       : "newest";
-  const query = params.q?.trim().toLowerCase() ?? "";
+  const query = params.q?.trim() ?? "";
 
   if (!params.isAdmin && !showcaseEnabled) {
     return {
@@ -136,7 +160,9 @@ export function queryGalleryMedia(params: GalleryQueryParams): GalleryQueryResul
     };
   }
 
-  const expiringSoonCount = params.isAdmin ? getAdminExpiringSoonCount() : 0;
+  const expiringSoonCount = params.isAdmin
+    ? await getAdminExpiringSoonCount()
+    : 0;
 
   // Non-admins can never see raw uploads or expiring videos.
   if (!params.isAdmin && (type === "upload" || wantExpiring)) {
@@ -177,16 +203,18 @@ export function queryGalleryMedia(params: GalleryQueryParams): GalleryQueryResul
 
   if (params.threadId) {
     if (!params.isAdmin) {
-      const publicThread = db
-        .select({ id: threads.id })
-        .from(threads)
-        .where(
-          and(
-            eq(threads.id, params.threadId),
-            eq(threads.isShowcase, true)
+      const publicThread = firstRow(
+        await db
+          .select({ id: threads.id })
+          .from(threads)
+          .where(
+            and(
+              eq(threads.id, params.threadId),
+              eq(threads.isShowcase, true)
+            )
           )
-        )
-        .get();
+          .limit(1)
+      );
       if (!publicThread) {
         return {
           assets: [],
@@ -203,23 +231,25 @@ export function queryGalleryMedia(params: GalleryQueryParams): GalleryQueryResul
   }
 
   if (query) {
+    const pattern = `%${escapeLike(query)}%`;
     conditions.push(
       or(
-        sql`instr(unicode_lower(coalesce(${mediaAssets.prompt}, '')), ${query}) > 0`,
-        sql`instr(unicode_lower(coalesce(${mediaAssets.enhancedPrompt}, '')), ${query}) > 0`,
-        sql`instr(unicode_lower(coalesce(${mediaAssets.providerUsed}, '')), ${query}) > 0`,
-        sql`instr(unicode_lower(coalesce(${mediaAssets.modelUsed}, '')), ${query}) > 0`
+        ilike(mediaAssets.prompt, pattern),
+        ilike(mediaAssets.enhancedPrompt, pattern),
+        ilike(mediaAssets.providerUsed, pattern),
+        ilike(mediaAssets.modelUsed, pattern)
       )!
     );
   }
 
   const where = and(...conditions);
-  const countRow = db
-    .select({ total: count() })
-    .from(mediaAssets)
-    .where(where)
-    .get();
-  const total = countRow?.total ?? 0;
+  const countRow = firstRow(
+    await db
+      .select({ total: count() })
+      .from(mediaAssets)
+      .where(where)
+  );
+  const total = Number(countRow?.total ?? 0);
   const totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
   const effectivePage = totalPages === 0 ? 1 : Math.min(page, totalPages);
   const start = (effectivePage - 1) * pageSize;
@@ -229,25 +259,24 @@ export function queryGalleryMedia(params: GalleryQueryParams): GalleryQueryResul
       ? [asc(mediaAssets.createdAt), asc(mediaAssets.id)]
       : sort === "expiring"
         ? [
-            sql`CASE WHEN ${mediaAssets.status} = 'active' AND ${mediaAssets.type} = 'video' AND ${mediaAssets.isPinned} = 0 AND ${mediaAssets.isShowcase} = 0 AND ${mediaAssets.expiresAt} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM share_links WHERE share_links.media_asset_id = ${mediaAssets.id}) THEN 0 ELSE 1 END ASC`,
+            sql`CASE WHEN ${mediaAssets.status} = 'active' AND ${mediaAssets.type} = 'video' AND ${mediaAssets.isPinned} = false AND ${mediaAssets.isShowcase} = false AND ${mediaAssets.expiresAt} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM share_links WHERE share_links.media_asset_id = ${mediaAssets.id}) THEN 0 ELSE 1 END ASC`,
             asc(mediaAssets.expiresAt),
             desc(mediaAssets.createdAt),
             desc(mediaAssets.id),
           ]
         : [desc(mediaAssets.createdAt), desc(mediaAssets.id)];
 
-  const pageRows = db
+  const pageRows = await db
     .select()
     .from(mediaAssets)
     .where(where)
     .orderBy(...orderByClauses)
     .limit(pageSize)
-    .offset(start)
-    .all();
+    .offset(start);
 
   const shareSlugByAssetId =
     pageRows.length > 0
-      ? getShareSlugMap(pageRows.map((a) => a.id))
+      ? await getShareSlugMap(pageRows.map((a) => a.id))
       : new Map<string, string>();
 
   let showcaseThreadIds: Set<string> | null = null;
@@ -260,7 +289,7 @@ export function queryGalleryMedia(params: GalleryQueryParams): GalleryQueryResul
       )
     );
     if (candidateThreadIds.length > 0) {
-      const rows = db
+      const rows = await db
         .select({ id: threads.id })
         .from(threads)
         .where(
@@ -268,8 +297,7 @@ export function queryGalleryMedia(params: GalleryQueryParams): GalleryQueryResul
             inArray(threads.id, candidateThreadIds),
             eq(threads.isShowcase, true)
           )
-        )
-        .all();
+        );
       showcaseThreadIds = new Set(rows.map((r) => r.id));
     } else {
       showcaseThreadIds = new Set();

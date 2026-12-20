@@ -1,9 +1,8 @@
-import fs from "node:fs/promises";
 import { eq } from "drizzle-orm";
-import { db, mediaAssets } from "@/db";
+import { firstRow, getDb, mediaAssets } from "@/db";
 import { getAdminSettings } from "@/lib/admin/settings";
 import type { RequestAuthContext } from "@/lib/auth/context";
-import { resolveAssetFilePath } from "@/lib/media/access";
+import { readMediaBlobBuffer } from "@/lib/media/blob-storage";
 import { getEphemeralUpload } from "@/lib/media/ephemeral-uploads";
 import {
   decodeStrictBase64,
@@ -112,11 +111,14 @@ export async function resolveImageInput(params: {
   const assetId = params.sourceAssetId?.trim();
   if (!assetId) return undefined;
 
-  const asset = db
-    .select()
-    .from(mediaAssets)
-    .where(eq(mediaAssets.id, assetId))
-    .get();
+  const db = getDb();
+  const asset = firstRow(
+    await db
+      .select()
+      .from(mediaAssets)
+      .where(eq(mediaAssets.id, assetId))
+      .limit(1)
+  );
 
   if (!asset || asset.status !== "active") {
     const ephemeral = getEphemeralUpload(
@@ -132,7 +134,7 @@ export async function resolveImageInput(params: {
 
   if (
     !params.auth.isAdmin &&
-    !(asset.isShowcase && getAdminSettings().showcase_enabled)
+    !(asset.isShowcase && (await getAdminSettings()).showcase_enabled)
   ) {
     throw new MediaInputError("Forbidden: source asset is not accessible.", {
       status: 403,
@@ -146,16 +148,18 @@ export async function resolveImageInput(params: {
     );
   }
 
-  const filePath = resolveAssetFilePath(asset.filePath);
-  if (!filePath) {
-    throw new MediaInputError("Invalid source asset file path.");
+  let buf: Buffer | null;
+  try {
+    buf = await readMediaBlobBuffer(asset.filePath);
+  } catch (error) {
+    console.error("Failed to read source asset blob:", error);
+    throw new MediaInputError("Source asset file is unavailable.", {
+      status: 500,
+      code: "PROVIDER_ERROR",
+    });
   }
 
-  let buf: Buffer;
-  try {
-    buf = await fs.readFile(/*turbopackIgnore: true*/ filePath);
-  } catch (error) {
-    console.error("Failed to read source asset file:", error);
+  if (!buf) {
     throw new MediaInputError("Source asset file is unavailable.", {
       status: 500,
       code: "PROVIDER_ERROR",

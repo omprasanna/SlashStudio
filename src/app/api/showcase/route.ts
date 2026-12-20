@@ -12,7 +12,7 @@ export async function GET(request: Request) {
     searchParams.get("includeMessages") === "1" ||
     searchParams.get("includeMessages") === "true";
 
-  const data = getShowcaseData({
+  const data = await getShowcaseData({
     threadId: requestedThreadId,
     includeMessages,
   });

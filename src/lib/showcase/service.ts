@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import {
-  db,
+  getDb,
   mediaAssets,
   messages,
   shareLinks,
@@ -24,18 +24,20 @@ export interface ShowcasePayload {
   messages: ShowcaseMessage[];
 }
 
-export function getShareSlugMap(assetIds: string[]): Map<string, string> {
+export async function getShareSlugMap(
+  assetIds: string[]
+): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   if (assetIds.length === 0) return map;
 
-  const rows = db
+  const db = getDb();
+  const rows = await db
     .select({
       mediaAssetId: shareLinks.mediaAssetId,
       slug: shareLinks.slug,
     })
     .from(shareLinks)
-    .where(inArray(shareLinks.mediaAssetId, assetIds))
-    .all();
+    .where(inArray(shareLinks.mediaAssetId, assetIds));
 
   for (const row of rows) {
     map.set(row.mediaAssetId, row.slug);
@@ -43,11 +45,11 @@ export function getShareSlugMap(assetIds: string[]): Map<string, string> {
   return map;
 }
 
-export function getShowcaseData(options?: {
+export async function getShowcaseData(options?: {
   threadId?: string | null;
   includeMessages?: boolean;
-}): ShowcasePayload {
-  const { showcase_enabled } = getAdminSettings();
+}): Promise<ShowcasePayload> {
+  const { showcase_enabled } = await getAdminSettings();
   if (!showcase_enabled) {
     return {
       showcaseEnabled: false,
@@ -58,29 +60,28 @@ export function getShowcaseData(options?: {
     };
   }
 
-  const showcaseThreads = db
-    .select()
-    .from(threads)
-    .where(eq(threads.isShowcase, true))
-    .orderBy(desc(threads.updatedAt))
-    .all();
+  const db = getDb();
+  const [showcaseThreads, assetRows] = await Promise.all([
+    db
+      .select()
+      .from(threads)
+      .where(eq(threads.isShowcase, true))
+      .orderBy(desc(threads.updatedAt)),
+    db
+      .select()
+      .from(mediaAssets)
+      .where(
+        and(
+          eq(mediaAssets.isShowcase, true),
+          eq(mediaAssets.status, "active"),
+          inArray(mediaAssets.type, ["image", "video"])
+        )
+      )
+      .orderBy(desc(mediaAssets.createdAt)),
+  ]);
 
   const showcaseThreadIds = new Set(showcaseThreads.map((t) => t.id));
-
-  const assetRows = db
-    .select()
-    .from(mediaAssets)
-    .where(
-      and(
-        eq(mediaAssets.isShowcase, true),
-        eq(mediaAssets.status, "active"),
-        inArray(mediaAssets.type, ["image", "video"])
-      )
-    )
-    .orderBy(desc(mediaAssets.createdAt))
-    .all();
-
-  const shareSlugByAssetId = getShareSlugMap(assetRows.map((a) => a.id));
+  const shareSlugByAssetId = await getShareSlugMap(assetRows.map((a) => a.id));
 
   const serializedAssets: PublicMediaAsset[] = assetRows.map((asset) => {
     const publicThreadId =
@@ -99,16 +100,15 @@ export function getShowcaseData(options?: {
   const activeThreadId =
     requestedThreadId && showcaseThreadIds.has(requestedThreadId)
       ? requestedThreadId
-      : showcaseThreads[0]?.id ?? null;
+      : (showcaseThreads[0]?.id ?? null);
 
   let showcaseMessages: ShowcaseMessage[] = [];
   if (options?.includeMessages && activeThreadId) {
-    const threadMsgs = db
+    const threadMsgs = await db
       .select()
       .from(messages)
       .where(eq(messages.threadId, activeThreadId))
-      .orderBy(asc(messages.createdAt))
-      .all();
+      .orderBy(asc(messages.createdAt));
 
     const assetsByMessageId = new Map<string, PublicMediaAsset[]>();
     for (const asset of serializedAssets) {

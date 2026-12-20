@@ -1,43 +1,47 @@
-import fs from "node:fs";
-import path from "node:path";
-import Database from "better-sqlite3";
-import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
-import { getDatabasePath } from "./paths";
+import { Pool } from "@neondatabase/serverless";
+import { attachDatabasePool } from "@vercel/functions";
+import { drizzle, type NeonDatabase } from "drizzle-orm/neon-serverless";
 import * as schema from "./schema";
 
-type GlobalWithSqlite = typeof globalThis & {
-  __slashstudioSqlite?: Database.Database;
-  __slashstudioDb?: BetterSQLite3Database<typeof schema>;
+type GlobalWithPostgres = typeof globalThis & {
+  __slashstudioPgPool?: Pool;
+  __slashstudioPgDb?: NeonDatabase<typeof schema>;
 };
 
-const globalForDb = globalThis as GlobalWithSqlite;
+const globalForDb = globalThis as GlobalWithPostgres;
 
-function createSqliteConnection(): Database.Database {
-  const dbPath = getDatabasePath();
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+export type AppDatabase = NeonDatabase<typeof schema>;
 
-  const client = new Database(dbPath);
-  client.pragma("busy_timeout = 5000");
-  client.pragma("journal_mode = WAL");
-  client.pragma("foreign_keys = ON");
-  client.pragma("synchronous = NORMAL");
-  return client;
+export function getPool(): Pool {
+  if (globalForDb.__slashstudioPgPool) {
+    return globalForDb.__slashstudioPgPool;
+  }
+
+  const connectionString = process.env.DATABASE_URL?.trim();
+  if (!connectionString) {
+    throw new Error(
+      "DATABASE_URL is not configured. Connect Neon Postgres in Vercel or set DATABASE_URL in .env.local."
+    );
+  }
+
+  const pool = new Pool({ connectionString });
+  attachDatabasePool(pool);
+  globalForDb.__slashstudioPgPool = pool;
+  return pool;
 }
 
-export const sqlite: Database.Database =
-  globalForDb.__slashstudioSqlite ?? createSqliteConnection();
+export function getDb(): AppDatabase {
+  if (globalForDb.__slashstudioPgDb) {
+    return globalForDb.__slashstudioPgDb;
+  }
 
-// SQLite's built-in lower() only folds ASCII characters. Register a
-// deterministic JavaScript lowercase function so gallery search remains
-// Unicode case-insensitive.
-sqlite.function("unicode_lower", { deterministic: true }, (value: unknown) =>
-  typeof value === "string" ? value.toLowerCase() : ""
-);
+  const instance = drizzle(getPool(), { schema });
+  globalForDb.__slashstudioPgDb = instance;
+  return instance;
+}
 
-export const db: BetterSQLite3Database<typeof schema> =
-  globalForDb.__slashstudioDb ?? drizzle(sqlite, { schema });
-
-globalForDb.__slashstudioSqlite = sqlite;
-globalForDb.__slashstudioDb = db;
+export function firstRow<T>(rows: T[]): T | undefined {
+  return rows[0];
+}
 
 export * from "./schema";

@@ -218,13 +218,13 @@ export function TabStorage({
                 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
                 aria-hidden="true"
               />
-              <span>Saving to SQLite...</span>
+              <span>Saving to Postgres...</span>
             </>
           )}
           {saveState === "saved" && (
             <>
               <Check className="h-3.5 w-3.5 text-status-ready" aria-hidden="true" />
-              <span>Admin setting persisted to SQLite.</span>
+              <span>Admin setting persisted to Postgres.</span>
             </>
           )}
           {saveState === "error" && (
@@ -246,7 +246,7 @@ export function TabStorage({
             Video Retention Policy
           </h2>
           <p className="text-[13px] leading-[18px] text-muted-foreground">
-            Configure automatic cleanup for unpinned generated video clips on disk.
+            Configure automatic cleanup for unpinned generated video clips in Vercel Blob.
           </p>
         </div>
 
@@ -300,12 +300,12 @@ export function TabStorage({
         </div>
       </section>
 
-      {/* Card 2: VPS Disk Usage & Cleanup */}
+      {/* Card 2: Blob Storage Usage & Cleanup */}
       <section className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex flex-col gap-1">
             <h2 className="text-[18px] font-semibold leading-[26px] tracking-[-0.2px] text-foreground">
-              VPS Disk Usage &amp; Cleanup
+              Blob Storage Usage &amp; Cleanup
             </h2>
             <p className="font-mono text-[12px] leading-[16px] text-muted-foreground tabular-nums">
               {formatBytes(storage.totalBytes)} / {formatBytes(storage.quotaBytes)}{" "}
@@ -337,7 +337,7 @@ export function TabStorage({
 
         <div
           role="progressbar"
-          aria-label="Media disk usage"
+          aria-label="Media storage usage"
           aria-valuenow={usedPercent}
           aria-valuemin={0}
           aria-valuemax={100}

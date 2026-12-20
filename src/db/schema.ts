@@ -1,22 +1,24 @@
 import { relations } from "drizzle-orm";
 import {
-  sqliteTable,
+  pgTable,
   text,
   integer,
-  real,
+  bigint,
+  doublePrecision,
+  boolean,
   index,
   uniqueIndex,
-  type AnySQLiteColumn,
-} from "drizzle-orm/sqlite-core";
+  type AnyPgColumn,
+} from "drizzle-orm/pg-core";
 
-export const threads = sqliteTable(
+export const threads = pgTable(
   "threads",
   {
     id: text("id").primaryKey(), // ULID
     title: text("title").notNull().default("New Chat"),
-    isShowcase: integer("is_showcase", { mode: "boolean" }).notNull().default(false),
-    createdAt: integer("created_at").notNull(), // Unix epoch ms
-    updatedAt: integer("updated_at").notNull(),
+    isShowcase: boolean("is_showcase").notNull().default(false),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(), // Unix epoch ms
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
   },
   (t) => [
     index("idx_threads_updated_at").on(t.updatedAt),
@@ -24,7 +26,7 @@ export const threads = sqliteTable(
   ]
 );
 
-export const messages = sqliteTable(
+export const messages = pgTable(
   "messages",
   {
     id: text("id").primaryKey(), // ULID
@@ -40,57 +42,71 @@ export const messages = sqliteTable(
     providerUsed: text("provider_used"),
     modelUsed: text("model_used"),
     fallbackReason: text("fallback_reason"),
-    createdAt: integer("created_at").notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
   },
   (t) => [index("idx_messages_thread_created").on(t.threadId, t.createdAt)]
 );
 
-export const mediaAssets = sqliteTable(
+export const mediaAssets = pgTable(
   "media_assets",
   {
     id: text("id").primaryKey(), // ULID
-    threadId: text("thread_id").references(() => threads.id, { onDelete: "set null" }),
-    messageId: text("message_id").references(() => messages.id, { onDelete: "set null" }),
+    threadId: text("thread_id").references(() => threads.id, {
+      onDelete: "set null",
+    }),
+    messageId: text("message_id").references(() => messages.id, {
+      onDelete: "set null",
+    }),
     sourceAssetId: text("source_asset_id").references(
-      (): AnySQLiteColumn => mediaAssets.id,
+      (): AnyPgColumn => mediaAssets.id,
       { onDelete: "set null" }
     ), // Self-ref for /animate I2V lineage
     type: text("type", { enum: ["image", "video", "upload"] }).notNull(),
-    filePath: text("file_path").notNull(), // Relative to data/media
-    posterPath: text("poster_path"), // Static frame for Low-Data Mode
+    filePath: text("file_path").notNull(), // Blob pathname (e.g. images/..., videos/..., uploads/...)
+    posterPath: text("poster_path"), // Static frame blob pathname for Low-Data Mode
     mimeType: text("mime_type").notNull(),
-    fileSizeBytes: integer("file_size_bytes").notNull().default(0),
+    fileSizeBytes: bigint("file_size_bytes", { mode: "number" })
+      .notNull()
+      .default(0),
     width: integer("width"),
     height: integer("height"),
-    durationSec: real("duration_sec"),
+    durationSec: doublePrecision("duration_sec"),
     prompt: text("prompt"),
     enhancedPrompt: text("enhanced_prompt"),
     providerUsed: text("provider_used"),
     modelUsed: text("model_used"),
-    isPinned: integer("is_pinned", { mode: "boolean" }).notNull().default(false),
-    isShowcase: integer("is_showcase", { mode: "boolean" }).notNull().default(false),
+    isPinned: boolean("is_pinned").notNull().default(false),
+    isShowcase: boolean("is_showcase").notNull().default(false),
     status: text("status", { enum: ["active", "expired", "deleted"] })
       .notNull()
       .default("active"),
-    expiresAt: integer("expires_at"), // Nullable Unix epoch ms (unpinned videos)
-    createdAt: integer("created_at").notNull(),
+    expiresAt: bigint("expires_at", { mode: "number" }), // Nullable Unix epoch ms (unpinned videos)
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
   },
   (t) => [
     index("idx_media_thread").on(t.threadId, t.createdAt),
     index("idx_media_gallery_filter").on(t.type, t.status, t.isPinned, t.createdAt),
     index("idx_media_showcase").on(t.isShowcase, t.status, t.createdAt),
-    index("idx_media_expiry_cron").on(t.type, t.status, t.isPinned, t.isShowcase, t.expiresAt),
+    index("idx_media_expiry_cron").on(
+      t.type,
+      t.status,
+      t.isPinned,
+      t.isShowcase,
+      t.expiresAt
+    ),
   ]
 );
 
-export const jobs = sqliteTable(
+export const jobs = pgTable(
   "jobs",
   {
     id: text("id").primaryKey(), // ULID
     threadId: text("thread_id")
       .notNull()
       .references(() => threads.id, { onDelete: "cascade" }),
-    messageId: text("message_id").references(() => messages.id, { onDelete: "set null" }),
+    messageId: text("message_id").references(() => messages.id, {
+      onDelete: "set null",
+    }),
     mediaAssetId: text("media_asset_id").references(() => mediaAssets.id, {
       onDelete: "set null",
     }),
@@ -109,10 +125,10 @@ export const jobs = sqliteTable(
     progressMessage: text("progress_message"),
     errorMessage: text("error_message"),
     payloadJson: text("payload_json").notNull(), // JSON: prompt, flags, retryCount
-    startedAt: integer("started_at"),
-    completedAt: integer("completed_at"),
-    createdAt: integer("created_at").notNull(),
-    updatedAt: integer("updated_at").notNull(),
+    startedAt: bigint("started_at", { mode: "number" }),
+    completedAt: bigint("completed_at", { mode: "number" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
   },
   (t) => [
     index("idx_jobs_status_created").on(t.status, t.createdAt),
@@ -120,7 +136,7 @@ export const jobs = sqliteTable(
   ]
 );
 
-export const shareLinks = sqliteTable(
+export const shareLinks = pgTable(
   "share_links",
   {
     id: text("id").primaryKey(), // ULID
@@ -128,9 +144,9 @@ export const shareLinks = sqliteTable(
     mediaAssetId: text("media_asset_id")
       .notNull()
       .references(() => mediaAssets.id, { onDelete: "cascade" }),
-    showPrompt: integer("show_prompt", { mode: "boolean" }).notNull().default(true),
+    showPrompt: boolean("show_prompt").notNull().default(true),
     viewCount: integer("view_count").notNull().default(0),
-    createdAt: integer("created_at").notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
   },
   (t) => [
     uniqueIndex("uidx_share_slug").on(t.slug),
@@ -138,7 +154,7 @@ export const shareLinks = sqliteTable(
   ]
 );
 
-export const dailyUsage = sqliteTable(
+export const dailyUsage = pgTable(
   "daily_usage",
   {
     id: text("id").primaryKey(), // Format: YYYY-MM-DD:provider:modality
@@ -146,21 +162,21 @@ export const dailyUsage = sqliteTable(
     provider: text("provider").notNull(),
     modality: text("modality", { enum: ["text", "image", "video"] }).notNull(),
     requestCount: integer("request_count").notNull().default(0),
-    unitsUsed: real("units_used").notNull().default(0),
+    unitsUsed: doublePrecision("units_used").notNull().default(0),
     unitType: text("unit_type", {
       enum: ["requests", "neurons", "seconds", "tokens"],
     }).notNull(),
-    lastErrorAt: integer("last_error_at"),
+    lastErrorAt: bigint("last_error_at", { mode: "number" }),
     lastErrorCode: text("last_error_code"),
-    updatedAt: integer("updated_at").notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
   },
   (t) => [index("idx_usage_date").on(t.usageDate)]
 );
 
-export const systemSettings = sqliteTable("system_settings", {
+export const systemSettings = pgTable("system_settings", {
   key: text("key").primaryKey(),
   value: text("value").notNull(), // JSON-encoded value
-  updatedAt: integer("updated_at").notNull(),
+  updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
 });
 
 // Drizzle Relations

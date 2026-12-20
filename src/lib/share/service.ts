@@ -2,11 +2,11 @@ import crypto from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import {
-  db,
+  firstRow,
+  getDb,
   mediaAssets,
   messages,
   shareLinks,
-  sqlite,
   type MediaAsset,
 } from "@/db";
 import { getAdminSettings } from "@/lib/admin/settings";
@@ -125,13 +125,19 @@ function generateSlug(
   return `${prefix}-${randomAlnum(suffixLength)}`;
 }
 
-function parseSafeFlags(flagsJson: string | null | undefined): PublicShareFlags | null {
+function parseSafeFlags(
+  flagsJson: string | null | undefined
+): PublicShareFlags | null {
   if (!flagsJson) return null;
   try {
     const raw = JSON.parse(flagsJson) as Record<string, unknown>;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const result: PublicShareFlags = {};
-    if (typeof raw.ar === "string" && raw.ar.trim().length > 0 && raw.ar.length <= 16) {
+    if (
+      typeof raw.ar === "string" &&
+      raw.ar.trim().length > 0 &&
+      raw.ar.length <= 16
+    ) {
       result.ar = raw.ar.trim();
     }
     if (
@@ -142,7 +148,11 @@ function parseSafeFlags(flagsJson: string | null | undefined): PublicShareFlags 
     ) {
       result.style = raw.style.trim();
     }
-    if (typeof raw.steps === "number" && Number.isFinite(raw.steps) && raw.steps > 0) {
+    if (
+      typeof raw.steps === "number" &&
+      Number.isFinite(raw.steps) &&
+      raw.steps > 0
+    ) {
       result.steps = Math.round(raw.steps);
     }
     return Object.keys(result).length > 0 ? result : null;
@@ -151,31 +161,21 @@ function parseSafeFlags(flagsJson: string | null | undefined): PublicShareFlags 
   }
 }
 
-function autoPinSharedAsset(mediaAssetId: string, enabled: boolean): boolean {
-  if (!enabled) return false;
-
-  db.update(mediaAssets)
-    .set({ isPinned: true, expiresAt: null })
-    .where(
-      and(
-        eq(mediaAssets.id, mediaAssetId),
-        eq(mediaAssets.status, "active")
-      )
-    )
-    .run();
-  return true;
-}
-
-export function createOrGetShareLink(params: {
+export async function createOrGetShareLink(params: {
   mediaAssetId: string;
   showPrompt: boolean;
-}): CreateShareLinkResult {
-  const create = sqlite.transaction((): CreateShareLinkResult => {
-    const asset = db
-      .select()
-      .from(mediaAssets)
-      .where(eq(mediaAssets.id, params.mediaAssetId))
-      .get();
+}): Promise<CreateShareLinkResult> {
+  const db = getDb();
+  const settings = await getAdminSettings();
+
+  return db.transaction(async (tx): Promise<CreateShareLinkResult> => {
+    const asset = firstRow(
+      await tx
+        .select()
+        .from(mediaAssets)
+        .where(eq(mediaAssets.id, params.mediaAssetId))
+        .limit(1)
+    );
 
     if (!asset || asset.status === "deleted") {
       return { ok: false, reason: "not_found" };
@@ -184,21 +184,39 @@ export function createOrGetShareLink(params: {
       return { ok: false, reason: "inactive" };
     }
 
-    const settings = getAdminSettings();
-    const existing = db
-      .select()
-      .from(shareLinks)
-      .where(eq(shareLinks.mediaAssetId, params.mediaAssetId))
-      .get();
+    const autoPinSharedAsset = async (
+      mediaAssetId: string,
+      enabled: boolean
+    ): Promise<boolean> => {
+      if (!enabled) return false;
+      await tx
+        .update(mediaAssets)
+        .set({ isPinned: true, expiresAt: null })
+        .where(
+          and(
+            eq(mediaAssets.id, mediaAssetId),
+            eq(mediaAssets.status, "active")
+          )
+        );
+      return true;
+    };
+
+    const existing = firstRow(
+      await tx
+        .select()
+        .from(shareLinks)
+        .where(eq(shareLinks.mediaAssetId, params.mediaAssetId))
+        .limit(1)
+    );
 
     if (existing) {
       if (existing.showPrompt !== params.showPrompt) {
-        db.update(shareLinks)
+        await tx
+          .update(shareLinks)
           .set({ showPrompt: params.showPrompt })
-          .where(eq(shareLinks.id, existing.id))
-          .run();
+          .where(eq(shareLinks.id, existing.id));
       }
-      const autoPinned = autoPinSharedAsset(
+      const autoPinned = await autoPinSharedAsset(
         params.mediaAssetId,
         settings.auto_pin_shared_links
       );
@@ -218,11 +236,13 @@ export function createOrGetShareLink(params: {
         params.showPrompt,
         attempt < 6 ? 0 : 2
       );
-      const collision = db
-        .select({ id: shareLinks.id })
-        .from(shareLinks)
-        .where(eq(shareLinks.slug, candidate))
-        .get();
+      const collision = firstRow(
+        await tx
+          .select({ id: shareLinks.id })
+          .from(shareLinks)
+          .where(eq(shareLinks.slug, candidate))
+          .limit(1)
+      );
       if (!collision) {
         slug = candidate;
         break;
@@ -232,18 +252,16 @@ export function createOrGetShareLink(params: {
       throw new Error("Could not generate a unique share slug.");
     }
 
-    db.insert(shareLinks)
-      .values({
-        id: ulid(),
-        slug,
-        mediaAssetId: params.mediaAssetId,
-        showPrompt: params.showPrompt,
-        viewCount: 0,
-        createdAt: Date.now(),
-      })
-      .run();
+    await tx.insert(shareLinks).values({
+      id: ulid(),
+      slug,
+      mediaAssetId: params.mediaAssetId,
+      showPrompt: params.showPrompt,
+      viewCount: 0,
+      createdAt: Date.now(),
+    });
 
-    const autoPinned = autoPinSharedAsset(
+    const autoPinned = await autoPinSharedAsset(
       params.mediaAssetId,
       settings.auto_pin_shared_links
     );
@@ -256,30 +274,34 @@ export function createOrGetShareLink(params: {
       created: true,
     };
   });
-
-  return create();
 }
 
-export function getPublicShareBySlug(
+export async function getPublicShareBySlug(
   slug: string,
   options: { incrementView?: boolean } = {}
-): PublicSharePayload | null {
+): Promise<PublicSharePayload | null> {
   const normalizedSlug = slug.trim();
   if (!normalizedSlug) return null;
 
-  const lookup = sqlite.transaction((): PublicSharePayload | null => {
-    const link = db
-      .select()
-      .from(shareLinks)
-      .where(eq(shareLinks.slug, normalizedSlug))
-      .get();
+  const db = getDb();
+
+  return db.transaction(async (tx): Promise<PublicSharePayload | null> => {
+    const link = firstRow(
+      await tx
+        .select()
+        .from(shareLinks)
+        .where(eq(shareLinks.slug, normalizedSlug))
+        .limit(1)
+    );
     if (!link) return null;
 
-    const asset = db
-      .select()
-      .from(mediaAssets)
-      .where(eq(mediaAssets.id, link.mediaAssetId))
-      .get();
+    const asset = firstRow(
+      await tx
+        .select()
+        .from(mediaAssets)
+        .where(eq(mediaAssets.id, link.mediaAssetId))
+        .limit(1)
+    );
     if (
       !asset ||
       asset.status !== "active" ||
@@ -290,26 +312,28 @@ export function getPublicShareBySlug(
 
     let viewCount = link.viewCount;
     if (options.incrementView) {
-      db.update(shareLinks)
+      await tx
+        .update(shareLinks)
         .set({ viewCount: sql`${shareLinks.viewCount} + 1` })
-        .where(eq(shareLinks.id, link.id))
-        .run();
+        .where(eq(shareLinks.id, link.id));
       viewCount += 1;
     }
 
     // Fetch strictly safe metadata fields from the originating message if present.
     // Never select or return threadId, messageId, content, or internal paths.
     const messageMeta = asset.messageId
-      ? db
-          .select({
-            command: messages.command,
-            originalPrompt: messages.originalPrompt,
-            enhancedPrompt: messages.enhancedPrompt,
-            flagsJson: messages.flagsJson,
-          })
-          .from(messages)
-          .where(eq(messages.id, asset.messageId))
-          .get()
+      ? (firstRow(
+          await tx
+            .select({
+              command: messages.command,
+              originalPrompt: messages.originalPrompt,
+              enhancedPrompt: messages.enhancedPrompt,
+              flagsJson: messages.flagsJson,
+            })
+            .from(messages)
+            .where(eq(messages.id, asset.messageId))
+            .limit(1)
+        ) ?? null)
       : null;
 
     const command: PublicSharePayload["command"] =
@@ -328,7 +352,8 @@ export function getPublicShareBySlug(
 
     if (link.showPrompt) {
       const rawEnhanced =
-        (asset.enhancedPrompt ?? messageMeta?.enhancedPrompt ?? "").trim() || null;
+        (asset.enhancedPrompt ?? messageMeta?.enhancedPrompt ?? "").trim() ||
+        null;
       const rawOriginal = (messageMeta?.originalPrompt ?? "").trim() || null;
       const effectivePrompt =
         (asset.prompt ?? "").trim() || rawEnhanced || rawOriginal || null;
@@ -337,7 +362,8 @@ export function getPublicShareBySlug(
       if (rawEnhanced && rawEnhanced !== (rawOriginal ?? effectivePrompt)) {
         enhancedPrompt = rawEnhanced;
         originalPrompt =
-          rawOriginal ?? (effectivePrompt !== rawEnhanced ? effectivePrompt : null);
+          rawOriginal ??
+          (effectivePrompt !== rawEnhanced ? effectivePrompt : null);
       } else {
         enhancedPrompt = null;
         originalPrompt = rawOriginal ?? effectivePrompt;
@@ -367,6 +393,4 @@ export function getPublicShareBySlug(
       createdAt: asset.createdAt,
     };
   });
-
-  return lookup();
 }

@@ -1,5 +1,3 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import {
   and,
   desc,
@@ -7,19 +5,22 @@ import {
   gt,
   inArray,
   isNotNull,
+  lt,
   lte,
   notExists,
   or,
 } from "drizzle-orm";
 import {
-  db,
+  firstRow,
+  getDb,
+  jobs,
   mediaAssets,
+  messages,
   shareLinks,
-  sqlite,
   systemSettings,
   threads,
 } from "@/db";
-import { getMediaDirs } from "@/db/paths";
+import { deleteMediaBlob } from "@/lib/media/blob-storage";
 
 export type VideoRetentionHours = 12 | 24 | 48 | 72 | null;
 
@@ -56,9 +57,17 @@ export const DEFAULT_ADMIN_SETTINGS: AdminSettings = {
   showcase_enabled: true,
 };
 
-const VALID_RETENTION_VALUES = new Set<VideoRetentionHours>([12, 24, 48, 72, null]);
+const VALID_RETENTION_VALUES = new Set<VideoRetentionHours>([
+  12,
+  24,
+  48,
+  72,
+  null,
+]);
 
-export function isValidRetentionHours(value: unknown): value is VideoRetentionHours {
+export function isValidRetentionHours(
+  value: unknown
+): value is VideoRetentionHours {
   return VALID_RETENTION_VALUES.has(value as VideoRetentionHours);
 }
 
@@ -71,8 +80,9 @@ function parseSettingJson<T>(raw: string | undefined, fallback: T): T {
   }
 }
 
-export function getAdminSettings(): AdminSettings {
-  const rows = db.select().from(systemSettings).all();
+export async function getAdminSettings(): Promise<AdminSettings> {
+  const db = getDb();
+  const rows = await db.select().from(systemSettings);
   const byKey = new Map(rows.map((row) => [row.key, row.value]));
 
   const rawRetention = parseSettingJson<unknown>(
@@ -108,13 +118,16 @@ export function getAdminSettings(): AdminSettings {
   };
 }
 
-export function updateAdminSettings(
+export async function updateAdminSettings(
   patch: Partial<AdminSettings>
-): AdminSettings {
+): Promise<AdminSettings> {
   const now = Date.now();
   const entries: Array<{ key: string; value: string }> = [];
 
-  if ("video_retention_hours" in patch && patch.video_retention_hours !== undefined) {
+  if (
+    "video_retention_hours" in patch &&
+    patch.video_retention_hours !== undefined
+  ) {
     if (!isValidRetentionHours(patch.video_retention_hours)) {
       throw new Error("Invalid video_retention_hours value.");
     }
@@ -139,9 +152,11 @@ export function updateAdminSettings(
   }
 
   if (entries.length > 0) {
-    const upsertAll = sqlite.transaction(() => {
+    const db = getDb();
+    await db.transaction(async (tx) => {
       for (const entry of entries) {
-        db.insert(systemSettings)
+        await tx
+          .insert(systemSettings)
           .values({
             key: entry.key,
             value: entry.value,
@@ -153,81 +168,48 @@ export function updateAdminSettings(
               value: entry.value,
               updatedAt: now,
             },
-          })
-          .run();
+          });
       }
     });
-    upsertAll();
   }
 
   return getAdminSettings();
 }
 
-async function computeDirectoryBytes(dirPath: string): Promise<number> {
-  let total = 0;
-  try {
-    const entries = await fs.readdir(/*turbopackIgnore: true*/ dirPath, {
-      withFileTypes: true,
-    });
-    for (const entry of entries) {
-      const fullPath = path.join(dirPath, entry.name);
-      if (entry.isDirectory()) {
-        total += await computeDirectoryBytes(fullPath);
-      } else if (entry.isFile()) {
-        try {
-          const stat = await fs.stat(/*turbopackIgnore: true*/ fullPath);
-          total += stat.size;
-        } catch {
-          // Ignore files deleted concurrently.
-        }
-      }
-    }
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT") {
-      throw err;
-    }
-  }
-  return total;
-}
-
 export async function getStorageStats(): Promise<StorageStats> {
-  const dirs = getMediaDirs();
-  const [imageBytes, videoBytes, uploadBytes] = await Promise.all([
-    computeDirectoryBytes(dirs.images),
-    computeDirectoryBytes(dirs.videos),
-    computeDirectoryBytes(dirs.uploads),
+  const db = getDb();
+  const [activeAssets, shareLinkRows] = await Promise.all([
+    db
+      .select({
+        id: mediaAssets.id,
+        type: mediaAssets.type,
+        fileSizeBytes: mediaAssets.fileSizeBytes,
+        isPinned: mediaAssets.isPinned,
+        isShowcase: mediaAssets.isShowcase,
+        expiresAt: mediaAssets.expiresAt,
+      })
+      .from(mediaAssets)
+      .where(eq(mediaAssets.status, "active")),
+    db.select({ mediaAssetId: shareLinks.mediaAssetId }).from(shareLinks),
   ]);
 
-  const activeAssets = db
-    .select({
-      id: mediaAssets.id,
-      type: mediaAssets.type,
-      isPinned: mediaAssets.isPinned,
-      isShowcase: mediaAssets.isShowcase,
-      expiresAt: mediaAssets.expiresAt,
-    })
-    .from(mediaAssets)
-    .where(eq(mediaAssets.status, "active"))
-    .all();
+  const sharedAssetIds = new Set(shareLinkRows.map((s) => s.mediaAssetId));
 
-  const sharedAssetIds = new Set(
-    db
-      .select({ mediaAssetId: shareLinks.mediaAssetId })
-      .from(shareLinks)
-      .all()
-      .map((s) => s.mediaAssetId)
-  );
-
+  let imageBytes = 0;
+  let videoBytes = 0;
+  let uploadBytes = 0;
   let imageCount = 0;
   let videoCount = 0;
   let pinnedVideoCount = 0;
   let expiringVideoCount = 0;
 
   for (const asset of activeAssets) {
+    const size = Number(asset.fileSizeBytes) || 0;
     if (asset.type === "image") {
+      imageBytes += size;
       imageCount++;
     } else if (asset.type === "video") {
+      videoBytes += size;
       videoCount++;
       if (asset.isPinned) {
         pinnedVideoCount++;
@@ -238,6 +220,8 @@ export async function getStorageStats(): Promise<StorageStats> {
       ) {
         expiringVideoCount++;
       }
+    } else if (asset.type === "upload") {
+      uploadBytes += size;
     }
   }
 
@@ -257,12 +241,13 @@ export async function getStorageStats(): Promise<StorageStats> {
     videoCount,
     pinnedVideoCount,
     expiringVideoCount,
-    mediaDir: dirs.root,
+    mediaDir: "vercel-blob",
   };
 }
 
-export function getShowcaseThreads(): ShowcaseThreadItem[] {
-  const recentThreads = db
+export async function getShowcaseThreads(): Promise<ShowcaseThreadItem[]> {
+  const db = getDb();
+  const recentThreads = await db
     .select({
       id: threads.id,
       title: threads.title,
@@ -270,14 +255,13 @@ export function getShowcaseThreads(): ShowcaseThreadItem[] {
     })
     .from(threads)
     .orderBy(desc(threads.isShowcase), desc(threads.updatedAt))
-    .limit(20)
-    .all();
+    .limit(20);
 
   if (recentThreads.length === 0) return [];
 
   const threadIds = recentThreads.map((t) => t.id);
 
-  const assets = db
+  const assets = await db
     .select({
       id: mediaAssets.id,
       threadId: mediaAssets.threadId,
@@ -290,20 +274,18 @@ export function getShowcaseThreads(): ShowcaseThreadItem[] {
         eq(mediaAssets.status, "active"),
         inArray(mediaAssets.threadId, threadIds)
       )
-    )
-    .all();
+    );
 
   const assetIds = assets.map((a) => a.id);
   const shares =
     assetIds.length > 0
-      ? db
+      ? await db
           .select({
             mediaAssetId: shareLinks.mediaAssetId,
             slug: shareLinks.slug,
           })
           .from(shareLinks)
           .where(inArray(shareLinks.mediaAssetId, assetIds))
-          .all()
       : [];
 
   const shareByAssetId = new Map(shares.map((s) => [s.mediaAssetId, s.slug]));
@@ -344,22 +326,50 @@ export function getShowcaseThreads(): ShowcaseThreadItem[] {
   });
 }
 
-function resolveSafeMediaPath(rootDir: string, relativePath: string): string | null {
-  const resolved = path.resolve(/*turbopackIgnore: true*/ rootDir, relativePath);
-  const rel = path.relative(rootDir, resolved);
-  if (
-    !rel ||
-    rel === ".." ||
-    rel.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(rel)
-  ) {
-    return null;
+/**
+ * Marks jobs stuck in `processing` beyond `staleAfterMs` (default 6 min) as
+ * `failed` so interrupted serverless invocations never hang forever in the UI.
+ */
+export async function recoverStaleProcessingJobs(
+  staleAfterMs = 6 * 60 * 1000
+): Promise<{ recoveredCount: number }> {
+  const db = getDb();
+  const now = Date.now();
+  const cutoff = now - staleAfterMs;
+  const message = "Video generation timed out or server restarted.";
+
+  const staleJobs = await db
+    .update(jobs)
+    .set({
+      status: "failed",
+      errorMessage: message,
+      progressMessage: "Failed",
+      queuePosition: null,
+      completedAt: now,
+      updatedAt: now,
+    })
+    .where(and(eq(jobs.status, "processing"), lt(jobs.updatedAt, cutoff)))
+    .returning({ id: jobs.id, messageId: jobs.messageId });
+
+  for (const job of staleJobs) {
+    if (!job.messageId) continue;
+    await db
+      .update(messages)
+      .set({
+        content: `Video generation failed: ${message}`,
+        fallbackReason: message,
+      })
+      .where(eq(messages.id, job.messageId));
   }
-  return resolved;
+
+  return { recoveredCount: staleJobs.length };
 }
 
 type GlobalWithCleanup = typeof globalThis & {
-  __slashstudioActiveCleanup?: Promise<{ deletedCount: number; freedBytes: number }>;
+  __slashstudioActiveCleanup?: Promise<{
+    deletedCount: number;
+    freedBytes: number;
+  }>;
 };
 
 const globalForCleanup = globalThis as GlobalWithCleanup;
@@ -368,8 +378,8 @@ async function executeExpiredVideoCleanup(): Promise<{
   deletedCount: number;
   freedBytes: number;
 }> {
+  const db = getDb();
   const now = Date.now();
-  const dirs = getMediaDirs();
   const noShareLink = () =>
     notExists(
       db
@@ -378,46 +388,47 @@ async function executeExpiredVideoCleanup(): Promise<{
         .where(eq(shareLinks.mediaAssetId, mediaAssets.id))
     );
 
-  const activeExpiredRows = db
-    .select({
-      id: mediaAssets.id,
-      filePath: mediaAssets.filePath,
-      posterPath: mediaAssets.posterPath,
-    })
-    .from(mediaAssets)
-    .where(
-      and(
-        eq(mediaAssets.type, "video"),
-        eq(mediaAssets.status, "active"),
-        eq(mediaAssets.isPinned, false),
-        eq(mediaAssets.isShowcase, false),
-        isNotNull(mediaAssets.expiresAt),
-        lte(mediaAssets.expiresAt, now),
-        noShareLink()
-      )
-    )
-    .all();
-
-  // Recover rows that were claimed as `expired` in a previous run but whose
-  // file or poster was never unlinked/cleared because the process stopped mid-way.
-  const staleClaimedRows = db
-    .select({
-      id: mediaAssets.id,
-      filePath: mediaAssets.filePath,
-      posterPath: mediaAssets.posterPath,
-    })
-    .from(mediaAssets)
-    .where(
-      and(
-        eq(mediaAssets.type, "video"),
-        eq(mediaAssets.status, "expired"),
-        eq(mediaAssets.isPinned, false),
-        eq(mediaAssets.isShowcase, false),
-        or(gt(mediaAssets.fileSizeBytes, 0), isNotNull(mediaAssets.posterPath)),
-        noShareLink()
-      )
-    )
-    .all();
+  const [activeExpiredRows, staleClaimedRows] = await Promise.all([
+    db
+      .select({
+        id: mediaAssets.id,
+        filePath: mediaAssets.filePath,
+        posterPath: mediaAssets.posterPath,
+        fileSizeBytes: mediaAssets.fileSizeBytes,
+      })
+      .from(mediaAssets)
+      .where(
+        and(
+          eq(mediaAssets.type, "video"),
+          eq(mediaAssets.status, "active"),
+          eq(mediaAssets.isPinned, false),
+          eq(mediaAssets.isShowcase, false),
+          isNotNull(mediaAssets.expiresAt),
+          lte(mediaAssets.expiresAt, now),
+          noShareLink()
+        )
+      ),
+    // Recover rows claimed as `expired` in a previous run whose blob or poster
+    // cleanup did not finish before the invocation exited.
+    db
+      .select({
+        id: mediaAssets.id,
+        filePath: mediaAssets.filePath,
+        posterPath: mediaAssets.posterPath,
+        fileSizeBytes: mediaAssets.fileSizeBytes,
+      })
+      .from(mediaAssets)
+      .where(
+        and(
+          eq(mediaAssets.type, "video"),
+          eq(mediaAssets.status, "expired"),
+          eq(mediaAssets.isPinned, false),
+          eq(mediaAssets.isShowcase, false),
+          or(gt(mediaAssets.fileSizeBytes, 0), isNotNull(mediaAssets.posterPath)),
+          noShareLink()
+        )
+      ),
+  ]);
 
   const expiredRows = [
     ...staleClaimedRows.map((row) => ({ ...row, alreadyClaimed: true })),
@@ -432,94 +443,80 @@ async function executeExpiredVideoCleanup(): Promise<{
   let deletedCount = 0;
 
   for (const row of expiredRows) {
-    const targetPath = resolveSafeMediaPath(dirs.root, row.filePath);
-    if (!targetPath) {
-      continue;
-    }
+    let reclaimedBytes = Number(row.fileSizeBytes) || 0;
 
     if (!row.alreadyClaimed) {
-      // Atomically claim the row by transitioning it out of `active` before
-      // touching the filesystem. Concurrent pin/share/showcase mutations only
-      // operate on active rows, so they can no longer race the unlink.
-      const claimed = db
-        .update(mediaAssets)
-        .set({ status: "expired" })
-        .where(
-          and(
-            eq(mediaAssets.id, row.id),
-            eq(mediaAssets.status, "active"),
-            eq(mediaAssets.isPinned, false),
-            eq(mediaAssets.isShowcase, false),
-            isNotNull(mediaAssets.expiresAt),
-            lte(mediaAssets.expiresAt, Date.now()),
-            noShareLink()
+      const claimed = firstRow(
+        await db
+          .update(mediaAssets)
+          .set({ status: "expired" })
+          .where(
+            and(
+              eq(mediaAssets.id, row.id),
+              eq(mediaAssets.status, "active"),
+              eq(mediaAssets.isPinned, false),
+              eq(mediaAssets.isShowcase, false),
+              isNotNull(mediaAssets.expiresAt),
+              lte(mediaAssets.expiresAt, Date.now()),
+              noShareLink()
+            )
           )
-        )
-        .run();
+          .returning({
+            id: mediaAssets.id,
+            fileSizeBytes: mediaAssets.fileSizeBytes,
+          })
+      );
 
-      if (claimed.changes !== 1) {
+      if (!claimed) {
         continue;
       }
+      reclaimedBytes = Number(claimed.fileSizeBytes) || reclaimedBytes;
     }
 
     let primaryRemoved = false;
     try {
-      const stat = await fs.stat(/*turbopackIgnore: true*/ targetPath);
-      await fs.unlink(/*turbopackIgnore: true*/ targetPath);
-      freedBytes += stat.size;
+      await deleteMediaBlob(row.filePath);
       primaryRemoved = true;
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === "ENOENT") {
-        primaryRemoved = true;
-      } else {
-        // Release a fresh claim on EACCES/EBUSY/EPERM/etc. so the row stays
-        // eligible for a later cleanup retry. Stale claims remain `expired`
-        // with a non-zero size so they are retried by the query above.
-        if (!row.alreadyClaimed) {
-          db.update(mediaAssets)
-            .set({ status: "active" })
-            .where(
-              and(
-                eq(mediaAssets.id, row.id),
-                eq(mediaAssets.status, "expired")
-              )
+      console.error(`[cleanup] Failed to delete blob (${row.filePath}):`, err);
+      if (!row.alreadyClaimed) {
+        await db
+          .update(mediaAssets)
+          .set({ status: "active" })
+          .where(
+            and(
+              eq(mediaAssets.id, row.id),
+              eq(mediaAssets.status, "expired")
             )
-            .run();
-        }
-        continue;
+          );
       }
+      continue;
     }
 
     let posterRemoved = true;
-    if (row.posterPath) {
-      const posterTargetPath = resolveSafeMediaPath(dirs.root, row.posterPath);
-      if (posterTargetPath && posterTargetPath !== targetPath) {
-        try {
-          const stat = await fs.stat(/*turbopackIgnore: true*/ posterTargetPath);
-          await fs.unlink(/*turbopackIgnore: true*/ posterTargetPath);
-          freedBytes += stat.size;
-        } catch (err) {
-          const code = (err as NodeJS.ErrnoException).code;
-          if (code !== "ENOENT") {
-            posterRemoved = false;
-          }
-        }
+    if (row.posterPath && row.posterPath !== row.filePath) {
+      try {
+        await deleteMediaBlob(row.posterPath);
+      } catch (err) {
+        console.error(
+          `[cleanup] Failed to delete poster blob (${row.posterPath}):`,
+          err
+        );
+        posterRemoved = false;
       }
     }
 
     if (!primaryRemoved || !posterRemoved) {
-      // Primary video is already unlinked, so keep status = `expired` and
-      // leave fileSizeBytes > 0 so staleClaimedRows retries poster cleanup.
       continue;
     }
 
-    db.update(mediaAssets)
+    await db
+      .update(mediaAssets)
       .set({ fileSizeBytes: 0, posterPath: null })
       .where(
         and(eq(mediaAssets.id, row.id), eq(mediaAssets.status, "expired"))
-      )
-      .run();
+      );
+    freedBytes += reclaimedBytes;
     deletedCount++;
   }
 

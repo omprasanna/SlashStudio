@@ -1,15 +1,18 @@
 import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { db, systemSettings } from "@/db";
+import { firstRow, getDb, systemSettings } from "@/db";
 import { getRequestAuthContext } from "@/lib/auth";
 
-function readShowcaseEnabled(): boolean {
+async function readShowcaseEnabled(): Promise<boolean> {
   try {
-    const row = db
-      .select()
-      .from(systemSettings)
-      .where(eq(systemSettings.key, "showcase_enabled"))
-      .get();
+    const db = getDb();
+    const row = firstRow(
+      await db
+        .select()
+        .from(systemSettings)
+        .where(eq(systemSettings.key, "showcase_enabled"))
+        .limit(1)
+    );
 
     if (!row) return true;
     const parsed: unknown = JSON.parse(row.value);
@@ -21,7 +24,7 @@ function readShowcaseEnabled(): boolean {
 
 export async function GET(request: Request) {
   const ctx = await getRequestAuthContext(request);
-  const showcaseEnabled = readShowcaseEnabled();
+  const showcaseEnabled = await readShowcaseEnabled();
 
   return NextResponse.json(
     {

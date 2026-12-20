@@ -1,10 +1,47 @@
-import { asc, inArray } from "drizzle-orm";
-import { db, jobs } from "@/db";
+import { asc, inArray, or } from "drizzle-orm";
+import { getDb, jobs } from "@/db";
 import { requireAdminResponse } from "@/lib/auth";
-import { subscribeToJobUpdates } from "@/lib/queue/videoWorker";
 import { toJobUpdateEvent } from "@/lib/jobs/types";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
+
+const POLL_INTERVAL_MS = 2_000;
+const HEARTBEAT_INTERVAL_MS = 20_000;
+const MAX_STREAM_LIFETIME_MS = 240_000;
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function isTerminalStatus(status: string): boolean {
+  return status === "ready" || status === "failed" || status === "cancelled";
+}
+
+function jobSignature(job: typeof jobs.$inferSelect): string {
+  return [
+    job.status,
+    job.updatedAt,
+    job.progressMessage ?? "",
+    job.queuePosition ?? "",
+    job.mediaAssetId ?? "",
+    job.errorMessage ?? "",
+  ].join("|");
+}
 
 export async function GET(request: Request) {
   const auth = await requireAdminResponse(request);
@@ -13,79 +50,102 @@ export async function GET(request: Request) {
   }
 
   const encoder = new TextEncoder();
-  let stopStream: (() => void) | null = null;
+  const internalAbort = new AbortController();
+  const onRequestAbort = () => internalAbort.abort();
+  request.signal.addEventListener("abort", onRequestAbort, { once: true });
 
   const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
+    async start(controller) {
       let closed = false;
-      let release = () => {};
-
-      const stop = () => {
-        if (closed) return;
-        closed = true;
-        release();
-        try {
-          controller.close();
-        } catch {
-          // Already closed by the consumer.
-        }
-      };
-      stopStream = stop;
 
       const send = (chunk: string) => {
-        if (closed) return;
+        if (closed || internalAbort.signal.aborted) return;
         try {
           controller.enqueue(encoder.encode(chunk));
         } catch {
-          stop();
+          closed = true;
+          internalAbort.abort();
         }
       };
 
-      const unsubscribe = subscribeToJobUpdates((event) => {
-        send(`event: job_update\ndata: ${JSON.stringify(event)}\n\n`);
-      });
-      const heartbeat = setInterval(() => {
-        send(": heartbeat\n\n");
-      }, 20_000);
-      const onAbort = () => stop();
-
-      release = () => {
-        unsubscribe();
-        clearInterval(heartbeat);
-        request.signal.removeEventListener("abort", onAbort);
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        request.signal.removeEventListener("abort", onRequestAbort);
+        try {
+          controller.close();
+        } catch {
+          // Stream already closed.
+        }
       };
 
-      if (request.signal.aborted) {
-        stop();
-        return;
-      }
-      request.signal.addEventListener("abort", onAbort, { once: true });
-
-      // Flush headers immediately so SSE clients connect without waiting for
-      // the first job update or the 20s heartbeat interval.
+      // Flush headers immediately so EventSource connects cleanly.
       send(": heartbeat\n\n");
 
+      const startedAt = Date.now();
+      let lastHeartbeatAt = startedAt;
+      const trackedJobIds = new Set<string>();
+      const lastSignature = new Map<string, string>();
+      const db = getDb();
+
       try {
-        const activeJobs = db
-          .select()
-          .from(jobs)
-          .where(inArray(jobs.status, ["queued", "processing"]))
-          .orderBy(asc(jobs.createdAt), asc(jobs.id))
-          .all();
-        for (const job of activeJobs) {
-          send(
-            `event: job_update\ndata: ${JSON.stringify(
-              toJobUpdateEvent(job)
-            )}\n\n`
-          );
+        while (!closed && !internalAbort.signal.aborted) {
+          if (Date.now() - startedAt >= MAX_STREAM_LIFETIME_MS) {
+            break;
+          }
+
+          try {
+            const trackedList = Array.from(trackedJobIds);
+            const whereClause =
+              trackedList.length > 0
+                ? or(
+                    inArray(jobs.status, ["queued", "processing"]),
+                    inArray(jobs.id, trackedList)
+                  )
+                : inArray(jobs.status, ["queued", "processing"]);
+
+            const rows = await db
+              .select()
+              .from(jobs)
+              .where(whereClause)
+              .orderBy(asc(jobs.createdAt), asc(jobs.id));
+
+            for (const job of rows) {
+              const sig = jobSignature(job);
+              if (lastSignature.get(job.id) !== sig) {
+                lastSignature.set(job.id, sig);
+                send(
+                  `event: job_update\ndata: ${JSON.stringify(
+                    toJobUpdateEvent(job)
+                  )}\n\n`
+                );
+              }
+
+              if (isTerminalStatus(job.status)) {
+                trackedJobIds.delete(job.id);
+              } else {
+                trackedJobIds.add(job.id);
+              }
+            }
+          } catch (err) {
+            console.error("[jobs/stream] Failed to poll job updates:", err);
+          }
+
+          const now = Date.now();
+          if (now - lastHeartbeatAt >= HEARTBEAT_INTERVAL_MS) {
+            send(": heartbeat\n\n");
+            lastHeartbeatAt = now;
+          }
+
+          await sleep(POLL_INTERVAL_MS, internalAbort.signal);
         }
-      } catch {
-        // Initial snapshot is best-effort.
+      } finally {
+        close();
       }
     },
     cancel() {
-      stopStream?.();
-      stopStream = null;
+      internalAbort.abort();
+      request.signal.removeEventListener("abort", onRequestAbort);
     },
   });
 

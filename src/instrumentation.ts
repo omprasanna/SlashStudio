@@ -6,6 +6,11 @@ export async function register() {
     return;
   }
 
+  // On Vercel, x-vercel-forwarded-for is injected and sanitized by the platform.
+  if (process.env.VERCEL === "1") {
+    return;
+  }
+
   const { installRemoteAddressHeader } = await import(
     "@/lib/auth/remote-address"
   );
@@ -20,13 +25,4 @@ export async function register() {
       "[auth] No trusted client IP source configured (TRUSTED_PROXY_HOPS / TRUSTED_CLIENT_IP_HEADER). Login rate limiting will use the socket peer address, which aggregates clients behind a reverse proxy."
     );
   }
-
-  const { bootstrapDatabase } = await import("@/db/bootstrap");
-  bootstrapDatabase();
-
-  const { initializeJobWorker } = await import("@/lib/queue/videoWorker");
-  initializeJobWorker();
-
-  const { startHourlyCleanupCron } = await import("@/lib/queue/cleanupCron");
-  startHourlyCleanupCron();
 }

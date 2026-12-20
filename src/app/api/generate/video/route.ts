@@ -1,18 +1,17 @@
-import fs from "node:fs/promises";
-import path from "node:path";
-import { eq } from "drizzle-orm";
-import { NextResponse } from "next/server";
+import { count, eq } from "drizzle-orm";
+import { after, NextResponse } from "next/server";
 import { ulid } from "ulid";
 import {
-  db,
+  firstRow,
+  getDb,
   jobs,
   mediaAssets,
   messages,
-  sqlite,
   threads,
 } from "@/db";
-import { ensureMediaDirectories } from "@/db/paths";
 import { apiErrorResponse, getRequestAuthContext } from "@/lib/auth";
+import type { VideoJobPayload } from "@/lib/jobs/types";
+import { deleteMediaBlob, putMediaBlob } from "@/lib/media/blob-storage";
 import { handleProviderRouteError } from "@/lib/providers/http";
 import {
   MediaInputError,
@@ -30,11 +29,11 @@ import {
 } from "@/lib/providers/types";
 import {
   emitJobUpdate,
+  processSpecificJob,
   refreshQueuePositions,
-  registerJobByokCredentials,
-  wakeJobWorker,
 } from "@/lib/queue/videoWorker";
-import type { VideoJobPayload } from "@/lib/jobs/types";
+
+export const maxDuration = 300;
 
 interface GenerateVideoBody {
   threadId?: string | null;
@@ -308,7 +307,6 @@ export async function POST(request: Request) {
     }
   }
 
-  let threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
   if (body.threadId != null && typeof body.threadId !== "string") {
     return apiErrorResponse(
       "VALIDATION_ERROR",
@@ -316,13 +314,18 @@ export async function POST(request: Request) {
       400
     );
   }
+  let threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
+
+  const db = getDb();
 
   if (threadId) {
-    const existing = db
-      .select({ id: threads.id })
-      .from(threads)
-      .where(eq(threads.id, threadId))
-      .get();
+    const existing = firstRow(
+      await db
+        .select({ id: threads.id })
+        .from(threads)
+        .where(eq(threads.id, threadId))
+        .limit(1)
+    );
     if (!existing) {
       return apiErrorResponse("NOT_FOUND", "Thread not found.", 404);
     }
@@ -332,7 +335,6 @@ export async function POST(request: Request) {
   let pendingSourceUpload: {
     id: string;
     relativePath: string;
-    diskPath: string;
     mimeType: string;
     fileSizeBytes: number;
   } | null = null;
@@ -364,34 +366,38 @@ export async function POST(request: Request) {
         );
       }
 
-      // Persist inline source images as upload assets so jobs only reference an
-      // asset ID instead of carrying base64 payloads in jobs.payload_json.
       const uploadId = ulid();
       const extension = imageExtensionForMime(sourceImage.mimeType);
-      const dirs = ensureMediaDirectories();
       const fileName = `${uploadId}.${extension}`;
       const relativePath = `uploads/${fileName}`;
-      const diskPath = path.join(
-        /*turbopackIgnore: true*/ dirs.uploads,
-        fileName
-      );
       const buffer = Buffer.from(sourceImage.base64, "base64");
-      await fs.writeFile(/*turbopackIgnore: true*/ diskPath, buffer);
+
+      try {
+        await putMediaBlob(relativePath, buffer, sourceImage.mimeType);
+      } catch (err) {
+        console.error("[generate/video] Failed to upload source image:", err);
+        return apiErrorResponse(
+          "PROVIDER_ERROR",
+          "Failed to save source image.",
+          500
+        );
+      }
 
       pendingSourceUpload = {
         id: uploadId,
         relativePath,
-        diskPath,
         mimeType: sourceImage.mimeType,
         fileSizeBytes: buffer.length,
       };
       resolvedSourceAssetId = uploadId;
     } else if (sourceAssetId) {
-      const sourceAsset = db
-        .select()
-        .from(mediaAssets)
-        .where(eq(mediaAssets.id, sourceAssetId))
-        .get();
+      const sourceAsset = firstRow(
+        await db
+          .select()
+          .from(mediaAssets)
+          .where(eq(mediaAssets.id, sourceAssetId))
+          .limit(1)
+      );
       if (!sourceAsset || sourceAsset.status !== "active") {
         return apiErrorResponse(
           "VALIDATION_ERROR",
@@ -445,65 +451,68 @@ export async function POST(request: Request) {
         message: string;
       };
 
-  const persist = sqlite.transaction((): EnqueueTxResult => {
-    if (!threadId) {
-      threadId = ulid();
-      const title =
-        originalPrompt.length > 48
-          ? `${originalPrompt.slice(0, 48).trim()}...`
-          : originalPrompt;
-      db.insert(threads)
-        .values({
+  let persisted: EnqueueTxResult;
+  try {
+    persisted = await db.transaction(async (tx): Promise<EnqueueTxResult> => {
+      if (!threadId) {
+        threadId = ulid();
+        const title =
+          originalPrompt.length > 48
+            ? `${originalPrompt.slice(0, 48).trim()}...`
+            : originalPrompt;
+        await tx.insert(threads).values({
           id: threadId,
           title,
           isShowcase: false,
           createdAt: now,
           updatedAt: now,
-        })
-        .run();
-    } else {
-      const existingThread = db
-        .select({ id: threads.id })
-        .from(threads)
-        .where(eq(threads.id, threadId))
-        .get();
-      if (!existingThread) {
-        return {
-          ok: false,
-          status: 404,
-          code: "NOT_FOUND",
-          message: "Thread not found.",
-        };
+        });
+      } else {
+        const existingThread = firstRow(
+          await tx
+            .select({ id: threads.id })
+            .from(threads)
+            .where(eq(threads.id, threadId))
+            .limit(1)
+        );
+        if (!existingThread) {
+          return {
+            ok: false,
+            status: 404,
+            code: "NOT_FOUND",
+            message: "Thread not found.",
+          };
+        }
+        await tx
+          .update(threads)
+          .set({ updatedAt: now })
+          .where(eq(threads.id, threadId));
       }
-      db.update(threads)
-        .set({ updatedAt: now })
-        .where(eq(threads.id, threadId))
-        .run();
-    }
 
-    if (mode === "i2v" && !pendingSourceUpload && resolvedSourceAssetId) {
-      const liveSource = db
-        .select({ status: mediaAssets.status, type: mediaAssets.type })
-        .from(mediaAssets)
-        .where(eq(mediaAssets.id, resolvedSourceAssetId))
-        .get();
-      if (
-        !liveSource ||
-        liveSource.status !== "active" ||
-        (liveSource.type !== "image" && liveSource.type !== "upload")
-      ) {
-        return {
-          ok: false,
-          status: 400,
-          code: "VALIDATION_ERROR",
-          message: "Referenced source asset was not found.",
-        };
+      if (mode === "i2v" && !pendingSourceUpload && resolvedSourceAssetId) {
+        const liveSource = firstRow(
+          await tx
+            .select({ status: mediaAssets.status, type: mediaAssets.type })
+            .from(mediaAssets)
+            .where(eq(mediaAssets.id, resolvedSourceAssetId))
+            .limit(1)
+        );
+        if (
+          !liveSource ||
+          liveSource.status !== "active" ||
+          (liveSource.type !== "image" && liveSource.type !== "upload")
+        ) {
+          return {
+            ok: false,
+            status: 400,
+            code: "VALIDATION_ERROR",
+            message: "Referenced source asset was not found.",
+          };
+        }
       }
-    }
 
-    if (pendingSourceUpload) {
-      db.insert(mediaAssets)
-        .values({
+      if (pendingSourceUpload) {
+        await tx.insert(mediaAssets).values({
           id: pendingSourceUpload.id,
           threadId,
           messageId: null,
@@ -525,12 +534,10 @@ export async function POST(request: Request) {
           status: "active",
           expiresAt: null,
           createdAt: now,
-        })
-        .run();
-    }
+        });
+      }
 
-    db.insert(messages)
-      .values({
+      await tx.insert(messages).values({
         id: userMessageId,
         threadId,
         role: "user",
@@ -543,11 +550,9 @@ export async function POST(request: Request) {
         modelUsed: null,
         fallbackReason: null,
         createdAt: now,
-      })
-      .run();
+      });
 
-    db.insert(messages)
-      .values({
+      await tx.insert(messages).values({
         id: assistantMessageId,
         threadId,
         role: "assistant",
@@ -562,17 +567,17 @@ export async function POST(request: Request) {
         modelUsed: null,
         fallbackReason: null,
         createdAt: now + 1,
-      })
-      .run();
+      });
 
-    const queuedCount = db
-      .select({ id: jobs.id })
-      .from(jobs)
-      .where(eq(jobs.status, "queued"))
-      .all().length;
+      const countRow = firstRow(
+        await tx
+          .select({ total: count() })
+          .from(jobs)
+          .where(eq(jobs.status, "queued"))
+      );
+      const queuedCount = Number(countRow?.total ?? 0);
 
-    db.insert(jobs)
-      .values({
+      await tx.insert(jobs).values({
         id: jobId,
         threadId,
         messageId: assistantMessageId,
@@ -590,30 +595,13 @@ export async function POST(request: Request) {
         completedAt: null,
         createdAt: now + 1,
         updatedAt: now + 1,
-      })
-      .run();
-    return { ok: true };
-  });
-
-  try {
-    const persisted = persist();
-    if (!persisted.ok) {
-      if (pendingSourceUpload) {
-        await fs
-          .unlink(/*turbopackIgnore: true*/ pendingSourceUpload.diskPath)
-          .catch(() => {});
-      }
-      return apiErrorResponse(
-        persisted.code,
-        persisted.message,
-        persisted.status
-      );
-    }
-  } catch {
+      });
+      return { ok: true };
+    });
+  } catch (err) {
+    console.error("[generate/video] Failed to enqueue video job:", err);
     if (pendingSourceUpload) {
-      await fs
-        .unlink(/*turbopackIgnore: true*/ pendingSourceUpload.diskPath)
-        .catch(() => {});
+      await deleteMediaBlob(pendingSourceUpload.relativePath).catch(() => {});
     }
     return apiErrorResponse(
       "PROVIDER_ERROR",
@@ -622,28 +610,42 @@ export async function POST(request: Request) {
     );
   }
 
-  if (auth.byok) {
-    registerJobByokCredentials(jobId, auth.byok);
+  if (!persisted.ok) {
+    if (pendingSourceUpload) {
+      await deleteMediaBlob(pendingSourceUpload.relativePath).catch(() => {});
+    }
+    return apiErrorResponse(
+      persisted.code,
+      persisted.message,
+      persisted.status
+    );
   }
 
-  const savedJob = db.select().from(jobs).where(eq(jobs.id, jobId)).get();
-  const savedMessage = db
-    .select()
-    .from(messages)
-    .where(eq(messages.id, assistantMessageId))
-    .get();
+  await refreshQueuePositions();
 
-  refreshQueuePositions();
-  const finalJob = db.select().from(jobs).where(eq(jobs.id, jobId)).get();
-  if (finalJob ?? savedJob) emitJobUpdate((finalJob ?? savedJob)!);
-  wakeJobWorker();
+  const [finalJob, savedMessage] = await Promise.all([
+    db.select().from(jobs).where(eq(jobs.id, jobId)).limit(1).then(firstRow),
+    db
+      .select()
+      .from(messages)
+      .where(eq(messages.id, assistantMessageId))
+      .limit(1)
+      .then(firstRow),
+  ]);
 
-  const returnedJob = finalJob ?? savedJob;
+  if (finalJob) emitJobUpdate(finalJob);
+
+  const jobByok = auth.byok;
+  const targetJobId = finalJob?.id ?? jobId;
+  after(async () => {
+    await processSpecificJob(targetJobId, jobByok);
+  });
+
   return NextResponse.json(
     {
-      jobId: returnedJob?.id ?? jobId,
-      job: returnedJob,
-      message: savedMessage,
+      jobId: targetJobId,
+      job: finalJob ?? null,
+      message: savedMessage ?? null,
       threadId,
     },
     { status: 202, headers: { "Cache-Control": "no-store" } }

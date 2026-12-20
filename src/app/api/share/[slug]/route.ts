@@ -9,7 +9,7 @@ export async function GET(
   context: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await context.params;
-  const share = getPublicShareBySlug(slug, { incrementView: true });
+  const share = await getPublicShareBySlug(slug, { incrementView: true });
   if (!share) {
     return apiErrorResponse("NOT_FOUND", "Share link not found.", 404);
   }

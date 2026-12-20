@@ -15,9 +15,11 @@ export async function GET(request: Request) {
     return auth.response;
   }
 
-  const settings = getAdminSettings();
-  const storage = await getStorageStats();
-  const showcaseItems = getShowcaseThreads();
+  const [settings, storage, showcaseItems] = await Promise.all([
+    getAdminSettings(),
+    getStorageStats(),
+    getShowcaseThreads(),
+  ]);
 
   return NextResponse.json(
     {
@@ -94,7 +96,7 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const settings = updateAdminSettings(patch);
+  const settings = await updateAdminSettings(patch);
   return NextResponse.json(
     { settings },
     { status: 200, headers: { "Cache-Control": "no-store" } }

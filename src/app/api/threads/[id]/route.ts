@@ -1,17 +1,25 @@
 import { and, asc, eq, inArray, isNull, notExists } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { db, jobs, mediaAssets, messages, shareLinks, sqlite, threads } from "@/db";
+import {
+  firstRow,
+  getDb,
+  jobs,
+  mediaAssets,
+  messages,
+  shareLinks,
+  threads,
+} from "@/db";
 import { getAdminSettings } from "@/lib/admin/settings";
 import {
   apiErrorResponse,
   getRequestAuthContext,
   requireAdminResponse,
 } from "@/lib/auth";
+import { serializeAdminAsset, serializePublicAsset } from "@/lib/media/access";
 import {
   abortJobExecution,
   refreshQueuePositions,
 } from "@/lib/queue/videoWorker";
-import { serializeAdminAsset, serializePublicAsset } from "@/lib/media/access";
 import { getShareSlugMap } from "@/lib/showcase/service";
 
 export async function GET(
@@ -20,14 +28,17 @@ export async function GET(
 ) {
   const auth = await getRequestAuthContext(request);
   const { id } = await context.params;
+  const db = getDb();
 
-  const thread = db.select().from(threads).where(eq(threads.id, id)).get();
+  const thread = firstRow(
+    await db.select().from(threads).where(eq(threads.id, id)).limit(1)
+  );
   if (!thread) {
     return apiErrorResponse("NOT_FOUND", "Thread not found.", 404);
   }
 
   if (!auth.isAdmin) {
-    const adminSettings = getAdminSettings();
+    const adminSettings = await getAdminSettings();
     if (!adminSettings.showcase_enabled || !thread.isShowcase) {
       return apiErrorResponse(
         "UNAUTHORIZED",
@@ -37,37 +48,37 @@ export async function GET(
     }
   }
 
-  const threadMessages = db
-    .select()
-    .from(messages)
-    .where(eq(messages.threadId, id))
-    .orderBy(asc(messages.createdAt))
-    .all();
+  const [threadMessages, rawAssets, threadJobs] = await Promise.all([
+    db
+      .select()
+      .from(messages)
+      .where(eq(messages.threadId, id))
+      .orderBy(asc(messages.createdAt)),
+    db
+      .select()
+      .from(mediaAssets)
+      .where(eq(mediaAssets.threadId, id))
+      .orderBy(asc(mediaAssets.createdAt)),
+    auth.isAdmin
+      ? db
+          .select()
+          .from(jobs)
+          .where(eq(jobs.threadId, id))
+          .orderBy(asc(jobs.createdAt))
+      : Promise.resolve([]),
+  ]);
 
-  const threadAssets = db
-    .select()
-    .from(mediaAssets)
-    .where(eq(mediaAssets.threadId, id))
-    .orderBy(asc(mediaAssets.createdAt))
-    .all()
-    .filter((asset) =>
-      auth.isAdmin
-        ? asset.status !== "deleted"
-        : asset.status === "active" &&
-          asset.isShowcase &&
-          asset.type !== "upload"
-    );
+  const threadAssets = rawAssets.filter((asset) =>
+    auth.isAdmin
+      ? asset.status !== "deleted"
+      : asset.status === "active" &&
+        asset.isShowcase &&
+        asset.type !== "upload"
+  );
 
-  const shareSlugByAssetId = getShareSlugMap(threadAssets.map((a) => a.id));
-
-  const threadJobs = auth.isAdmin
-    ? db
-        .select()
-        .from(jobs)
-        .where(eq(jobs.threadId, id))
-        .orderBy(asc(jobs.createdAt))
-        .all()
-    : [];
+  const shareSlugByAssetId = await getShareSlugMap(
+    threadAssets.map((a) => a.id)
+  );
 
   return NextResponse.json(
     {
@@ -102,7 +113,10 @@ export async function PATCH(
   }
 
   const { id } = await context.params;
-  const existing = db.select().from(threads).where(eq(threads.id, id)).get();
+  const db = getDb();
+  const existing = firstRow(
+    await db.select().from(threads).where(eq(threads.id, id)).limit(1)
+  );
   if (!existing) {
     return apiErrorResponse("NOT_FOUND", "Thread not found.", 404);
   }
@@ -160,14 +174,21 @@ export async function PATCH(
   const now = updates.updatedAt;
   const retentionHours =
     updates.isShowcase === false
-      ? getAdminSettings().video_retention_hours
+      ? (await getAdminSettings()).video_retention_hours
       : null;
 
-  const applyUpdates = sqlite.transaction(() => {
-    db.update(threads).set(updates).where(eq(threads.id, id)).run();
+  const updated = await db.transaction(async (tx) => {
+    const row = firstRow(
+      await tx
+        .update(threads)
+        .set(updates)
+        .where(eq(threads.id, id))
+        .returning()
+    );
 
     if (updates.isShowcase === true) {
-      db.update(mediaAssets)
+      await tx
+        .update(mediaAssets)
         .set({ isShowcase: true, expiresAt: null })
         .where(
           and(
@@ -175,10 +196,10 @@ export async function PATCH(
             eq(mediaAssets.status, "active"),
             inArray(mediaAssets.type, ["image", "video"])
           )
-        )
-        .run();
+        );
     } else if (updates.isShowcase === false) {
-      db.update(mediaAssets)
+      await tx
+        .update(mediaAssets)
         .set({ isShowcase: false })
         .where(
           and(
@@ -186,12 +207,12 @@ export async function PATCH(
             eq(mediaAssets.status, "active"),
             inArray(mediaAssets.type, ["image", "video"])
           )
-        )
-        .run();
+        );
 
       if (retentionHours !== null) {
         const nextExpiresAt = now + retentionHours * 60 * 60 * 1000;
-        db.update(mediaAssets)
+        await tx
+          .update(mediaAssets)
           .set({ expiresAt: nextExpiresAt })
           .where(
             and(
@@ -201,20 +222,18 @@ export async function PATCH(
               eq(mediaAssets.isPinned, false),
               isNull(mediaAssets.expiresAt),
               notExists(
-                db
+                tx
                   .select({ id: shareLinks.id })
                   .from(shareLinks)
                   .where(eq(shareLinks.mediaAssetId, mediaAssets.id))
               )
             )
-          )
-          .run();
+          );
       }
     }
-  });
-  applyUpdates();
 
-  const updated = db.select().from(threads).where(eq(threads.id, id)).get();
+    return row ?? null;
+  });
 
   return NextResponse.json(
     { thread: updated },
@@ -232,12 +251,15 @@ export async function DELETE(
   }
 
   const { id } = await context.params;
-  const existing = db.select().from(threads).where(eq(threads.id, id)).get();
+  const db = getDb();
+  const existing = firstRow(
+    await db.select().from(threads).where(eq(threads.id, id)).limit(1)
+  );
   if (!existing) {
     return apiErrorResponse("NOT_FOUND", "Thread not found.", 404);
   }
 
-  const activeThreadJobs = db
+  const activeThreadJobs = await db
     .select({ id: jobs.id })
     .from(jobs)
     .where(
@@ -245,16 +267,15 @@ export async function DELETE(
         eq(jobs.threadId, id),
         inArray(jobs.status, ["queued", "processing"])
       )
-    )
-    .all();
+    );
 
-  db.delete(threads).where(eq(threads.id, id)).run();
+  await db.delete(threads).where(eq(threads.id, id));
 
   for (const job of activeThreadJobs) {
     abortJobExecution(job.id);
   }
   if (activeThreadJobs.length > 0) {
-    refreshQueuePositions();
+    await refreshQueuePositions();
   }
 
   return NextResponse.json(

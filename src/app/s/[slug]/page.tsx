@@ -94,6 +94,14 @@ async function resolveBaseUrl(): Promise<string | null> {
     parseConfiguredBaseUrl(process.env.NEXT_PUBLIC_SITE_URL);
   if (configured) return configured;
 
+  const vercelHost =
+    process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
+    process.env.VERCEL_URL?.trim();
+  if (vercelHost) {
+    const parsedVercel = parseConfiguredBaseUrl(`https://${vercelHost}`);
+    if (parsedVercel) return parsedVercel;
+  }
+
   const headerStore = await headers();
   const trustedProxyHops = parseTrustedProxyHops(process.env.TRUSTED_PROXY_HOPS);
   if (trustedProxyHops > 0) {
@@ -136,7 +144,7 @@ export async function generateMetadata({
   params,
 }: SharePageProps): Promise<Metadata> {
   const { slug } = await params;
-  const share = getPublicShareBySlug(slug, { incrementView: false });
+  const share = await getPublicShareBySlug(slug, { incrementView: false });
   if (!share) {
     return {
       title: "Share not found — SlashStudio",
@@ -210,7 +218,7 @@ export async function generateMetadata({
 
 export default async function SharePage({ params }: SharePageProps) {
   const { slug } = await params;
-  const share = getPublicShareBySlug(slug, { incrementView: true });
+  const share = await getPublicShareBySlug(slug, { incrementView: true });
   if (!share) {
     notFound();
   }

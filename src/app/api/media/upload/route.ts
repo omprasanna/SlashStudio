@@ -1,16 +1,14 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ulid } from "ulid";
-import { db, mediaAssets, threads } from "@/db";
-import { ensureMediaDirectories } from "@/db/paths";
+import { firstRow, getDb, mediaAssets, threads } from "@/db";
 import {
   apiErrorResponse,
   getClientIp,
   getRequestAuthContext,
 } from "@/lib/auth";
 import { serializeAdminAsset } from "@/lib/media/access";
+import { deleteMediaBlob, putMediaBlob } from "@/lib/media/blob-storage";
 import { validateByokUploadCredentials } from "@/lib/media/byok-upload-validation";
 import { registerEphemeralUpload } from "@/lib/media/ephemeral-uploads";
 import {
@@ -19,7 +17,9 @@ import {
   SUPPORTED_IMAGE_EXTENSIONS,
 } from "@/lib/media/validation";
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const IS_VERCEL = process.env.VERCEL === "1";
+const MAX_UPLOAD_BYTES = (IS_VERCEL ? 4 : 10) * 1024 * 1024;
+const MAX_UPLOAD_LABEL = IS_VERCEL ? "4 MB" : "10 MB";
 const MAX_MULTIPART_OVERHEAD_BYTES = 64 * 1024;
 const MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + MAX_MULTIPART_OVERHEAD_BYTES;
 
@@ -95,7 +95,7 @@ export async function POST(request: Request) {
     if (contentLength > MAX_REQUEST_BYTES) {
       return apiErrorResponse(
         "VALIDATION_ERROR",
-        "Uploaded image must be between 1 byte and 10 MB.",
+        `Uploaded image must be between 1 byte and ${MAX_UPLOAD_LABEL}.`,
         413
       );
     }
@@ -131,7 +131,7 @@ export async function POST(request: Request) {
     if (readResult.tooLarge) {
       return apiErrorResponse(
         "VALIDATION_ERROR",
-        "Uploaded image must be between 1 byte and 10 MB.",
+        `Uploaded image must be between 1 byte and ${MAX_UPLOAD_LABEL}.`,
         413
       );
     }
@@ -175,7 +175,7 @@ export async function POST(request: Request) {
   if (file.size === 0 || file.size > MAX_UPLOAD_BYTES) {
     return apiErrorResponse(
       "VALIDATION_ERROR",
-      "Uploaded image must be between 1 byte and 10 MB.",
+      `Uploaded image must be between 1 byte and ${MAX_UPLOAD_LABEL}.`,
       400
     );
   }
@@ -184,7 +184,7 @@ export async function POST(request: Request) {
   if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
     return apiErrorResponse(
       "VALIDATION_ERROR",
-      "Uploaded image must be between 1 byte and 10 MB.",
+      `Uploaded image must be between 1 byte and ${MAX_UPLOAD_LABEL}.`,
       400
     );
   }
@@ -234,56 +234,31 @@ export async function POST(request: Request) {
     );
   }
 
+  const db = getDb();
   const rawThreadId = form.get("threadId");
   const threadId =
     typeof rawThreadId === "string" && rawThreadId.trim()
       ? rawThreadId.trim()
       : null;
   if (threadId) {
-    const existingThread = db
-      .select({ id: threads.id })
-      .from(threads)
-      .where(eq(threads.id, threadId))
-      .get();
+    const existingThread = firstRow(
+      await db
+        .select({ id: threads.id })
+        .from(threads)
+        .where(eq(threads.id, threadId))
+        .limit(1)
+    );
     if (!existingThread) {
       return apiErrorResponse("NOT_FOUND", "Thread not found.", 404);
     }
   }
 
-  const dirs = ensureMediaDirectories();
   const fileName = `${assetId}.${ext}`;
   const relativePath = `uploads/${fileName}`;
-  const diskPath = path.join(/*turbopackIgnore: true*/ dirs.uploads, fileName);
-  await fs.writeFile(/*turbopackIgnore: true*/ diskPath, buffer);
-
   try {
-    db.insert(mediaAssets)
-      .values({
-        id: assetId,
-        threadId,
-        messageId: null,
-        sourceAssetId: null,
-        type: "upload",
-        filePath: relativePath,
-        posterPath: null,
-        mimeType: normalizedMime,
-        fileSizeBytes: buffer.length,
-        width: null,
-        height: null,
-        durationSec: null,
-        prompt: null,
-        enhancedPrompt: null,
-        providerUsed: null,
-        modelUsed: null,
-        isPinned: false,
-        isShowcase: false,
-        status: "active",
-        expiresAt: null,
-        createdAt: now,
-      })
-      .run();
-  } catch {
-    await fs.unlink(/*turbopackIgnore: true*/ diskPath).catch(() => {});
+    await putMediaBlob(relativePath, buffer, normalizedMime);
+  } catch (err) {
+    console.error("[media/upload] Failed to upload blob:", err);
     return apiErrorResponse(
       "PROVIDER_ERROR",
       "Failed to save uploaded image.",
@@ -291,11 +266,47 @@ export async function POST(request: Request) {
     );
   }
 
-  const saved = db
-    .select()
-    .from(mediaAssets)
-    .where(eq(mediaAssets.id, assetId))
-    .get();
+  try {
+    await db.insert(mediaAssets).values({
+      id: assetId,
+      threadId,
+      messageId: null,
+      sourceAssetId: null,
+      type: "upload",
+      filePath: relativePath,
+      posterPath: null,
+      mimeType: normalizedMime,
+      fileSizeBytes: buffer.length,
+      width: null,
+      height: null,
+      durationSec: null,
+      prompt: null,
+      enhancedPrompt: null,
+      providerUsed: null,
+      modelUsed: null,
+      isPinned: false,
+      isShowcase: false,
+      status: "active",
+      expiresAt: null,
+      createdAt: now,
+    });
+  } catch (err) {
+    console.error("[media/upload] Failed to save media asset row:", err);
+    await deleteMediaBlob(relativePath).catch(() => {});
+    return apiErrorResponse(
+      "PROVIDER_ERROR",
+      "Failed to save uploaded image.",
+      500
+    );
+  }
+
+  const saved = firstRow(
+    await db
+      .select()
+      .from(mediaAssets)
+      .where(eq(mediaAssets.id, assetId))
+      .limit(1)
+  );
 
   return NextResponse.json(
     {

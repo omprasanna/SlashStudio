@@ -68,9 +68,16 @@ export const DEFAULT_ADAPTER_REGISTRY: AdapterRegistry = {
 
 export interface RouterHooks {
   isConfigured?: (provider: ProviderId) => boolean;
-  isCapExhausted?: (provider: ProviderId, modality: Modality) => boolean;
-  recordUsage?: typeof recordProviderUsage;
-  recordError?: typeof recordProviderError;
+  isCapExhausted?: (
+    provider: ProviderId,
+    modality: Modality
+  ) => boolean | Promise<boolean>;
+  recordUsage?: (
+    params: Parameters<typeof recordProviderUsage>[0]
+  ) => void | Promise<void>;
+  recordError?: (
+    params: Parameters<typeof recordProviderError>[0]
+  ) => void | Promise<void>;
 }
 
 const DEFAULT_ADMIN_CHAINS: Record<Modality, ProviderId[]> = {
@@ -248,9 +255,9 @@ export async function routeTextGenerate(params: {
       reasons.push(`${providerId}: not configured`);
       continue;
     }
-    if (hooks.isCapExhausted(providerId, "text")) {
+    if (await hooks.isCapExhausted(providerId, "text")) {
       reasons.push(`${providerId}: daily cap exhausted`);
-      hooks.recordError({ provider: providerId, modality: "text", errorCode: "DAILY_CAP" });
+      await hooks.recordError({ provider: providerId, modality: "text", errorCode: "DAILY_CAP" });
       continue;
     }
 
@@ -265,7 +272,7 @@ export async function routeTextGenerate(params: {
     attempted.push(providerId);
     try {
       const result = await adapter.generateText(reqForAdapter, { isByok: false });
-      hooks.recordUsage({
+      await hooks.recordUsage({
         provider: providerId,
         modality: "text",
         unitsUsed: result.totalTokens ?? 1,
@@ -290,7 +297,7 @@ export async function routeTextGenerate(params: {
       }
       lastError = safeErr;
       const errCode = safeErr.status ? String(safeErr.status) : safeErr.code;
-      hooks.recordError({ provider: providerId, modality: "text", errorCode: errCode });
+      await hooks.recordError({ provider: providerId, modality: "text", errorCode: errCode });
       reasons.push(`${providerId}: ${errCode}`);
 
       if (!safeErr.retryable && safeErr.code !== "AUTH") {
@@ -436,9 +443,9 @@ export async function routeTextStream(params: {
       reasons.push(`${providerId}: not configured`);
       continue;
     }
-    if (hooks.isCapExhausted(providerId, "text")) {
+    if (await hooks.isCapExhausted(providerId, "text")) {
       reasons.push(`${providerId}: daily cap exhausted`);
-      hooks.recordError({ provider: providerId, modality: "text", errorCode: "DAILY_CAP" });
+      await hooks.recordError({ provider: providerId, modality: "text", errorCode: "DAILY_CAP" });
       continue;
     }
 
@@ -458,10 +465,10 @@ export async function routeTextStream(params: {
       const primedIterator = primed[Symbol.asyncIterator]();
       let recorded = false;
       let hadNonCancelError = false;
-      const recordOnce = (unitsUsed = 1) => {
+      const recordOnce = async (unitsUsed = 1) => {
         if (recorded || hadNonCancelError) return;
         recorded = true;
-        hooks.recordUsage({
+        await hooks.recordUsage({
           provider: providerId,
           modality: "text",
           unitsUsed,
@@ -476,11 +483,11 @@ export async function routeTextStream(params: {
               try {
                 const next = await primedIterator.next();
                 if (next.done) {
-                  recordOnce(1);
+                  await recordOnce(1);
                   return next;
                 }
                 if (next.value.done) {
-                  recordOnce(next.value.totalTokens ?? 1);
+                  await recordOnce(next.value.totalTokens ?? 1);
                 }
                 return next;
               } catch (streamErr) {
@@ -488,14 +495,14 @@ export async function routeTextStream(params: {
                   streamErr instanceof ProviderError &&
                   streamErr.code === "CANCELLED";
                 if (isCancelled) {
-                  recordOnce(1);
+                  await recordOnce(1);
                 } else {
                   hadNonCancelError = true;
                   const code =
                     streamErr instanceof ProviderError && streamErr.status
                       ? String(streamErr.status)
                       : "STREAM_ERROR";
-                  hooks.recordError({
+                  await hooks.recordError({
                     provider: providerId,
                     modality: "text",
                     errorCode: code,
@@ -508,7 +515,7 @@ export async function routeTextStream(params: {
               try {
                 await primedIterator.return?.();
               } finally {
-                recordOnce(1);
+                await recordOnce(1);
               }
               return { value: undefined, done: true };
             },
@@ -537,7 +544,7 @@ export async function routeTextStream(params: {
       }
       lastError = safeErr;
       const errCode = safeErr.status ? String(safeErr.status) : safeErr.code;
-      hooks.recordError({ provider: providerId, modality: "text", errorCode: errCode });
+      await hooks.recordError({ provider: providerId, modality: "text", errorCode: errCode });
       reasons.push(`${providerId}: ${errCode}`);
 
       if (!safeErr.retryable && safeErr.code !== "AUTH") {
@@ -609,9 +616,9 @@ export async function routeImageGenerate(params: {
       reasons.push(`${providerId}: not configured`);
       continue;
     }
-    if (hooks.isCapExhausted(providerId, "image")) {
+    if (await hooks.isCapExhausted(providerId, "image")) {
       reasons.push(`${providerId}: daily cap exhausted`);
-      hooks.recordError({
+      await hooks.recordError({
         provider: providerId,
         modality: "image",
         errorCode: "DAILY_CAP",
@@ -630,7 +637,7 @@ export async function routeImageGenerate(params: {
     attempted.push(providerId);
     try {
       const result = await adapter.generateImage(reqForAdapter, { isByok: false });
-      hooks.recordUsage({
+      await hooks.recordUsage({
         provider: providerId,
         modality: "image",
         unitsUsed: result.unitsUsed,
@@ -655,7 +662,7 @@ export async function routeImageGenerate(params: {
       }
       lastError = safeErr;
       const errCode = safeErr.status ? String(safeErr.status) : safeErr.code;
-      hooks.recordError({
+      await hooks.recordError({
         provider: providerId,
         modality: "image",
         errorCode: errCode,
@@ -731,9 +738,9 @@ export async function routeVideoGenerate(params: {
       reasons.push(`${providerId}: not configured`);
       continue;
     }
-    if (hooks.isCapExhausted(providerId, "video")) {
+    if (await hooks.isCapExhausted(providerId, "video")) {
       reasons.push(`${providerId}: daily cap exhausted`);
-      hooks.recordError({
+      await hooks.recordError({
         provider: providerId,
         modality: "video",
         errorCode: "DAILY_CAP",
@@ -752,7 +759,7 @@ export async function routeVideoGenerate(params: {
     attempted.push(providerId);
     try {
       const result = await adapter.generateVideo(reqForAdapter, { isByok: false });
-      hooks.recordUsage({
+      await hooks.recordUsage({
         provider: providerId,
         modality: "video",
         unitsUsed: result.unitsUsed,
@@ -777,7 +784,7 @@ export async function routeVideoGenerate(params: {
       }
       lastError = safeErr;
       const errCode = safeErr.status ? String(safeErr.status) : safeErr.code;
-      hooks.recordError({
+      await hooks.recordError({
         provider: providerId,
         modality: "video",
         errorCode: errCode,

@@ -1,6 +1,6 @@
 import { asc, desc, inArray } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { db, jobs } from "@/db";
+import { getDb, jobs } from "@/db";
 import { requireAdminResponse } from "@/lib/auth";
 import { parseJobPayload } from "@/lib/jobs/types";
 
@@ -33,22 +33,23 @@ export async function GET(request: Request) {
     return auth.response;
   }
 
-  const activeJobs = db
-    .select()
-    .from(jobs)
-    .where(inArray(jobs.status, ["queued", "processing"]))
-    .orderBy(asc(jobs.createdAt), asc(jobs.id))
-    .all()
-    .map(serializeJobListRow);
+  const db = getDb();
+  const [activeRows, recentRows] = await Promise.all([
+    db
+      .select()
+      .from(jobs)
+      .where(inArray(jobs.status, ["queued", "processing"]))
+      .orderBy(asc(jobs.createdAt), asc(jobs.id)),
+    db
+      .select()
+      .from(jobs)
+      .where(inArray(jobs.status, ["ready", "failed", "cancelled"]))
+      .orderBy(desc(jobs.updatedAt), desc(jobs.createdAt))
+      .limit(20),
+  ]);
 
-  const recentJobs = db
-    .select()
-    .from(jobs)
-    .where(inArray(jobs.status, ["ready", "failed", "cancelled"]))
-    .orderBy(desc(jobs.updatedAt), desc(jobs.createdAt))
-    .limit(20)
-    .all()
-    .map(serializeJobListRow);
+  const activeJobs = activeRows.map(serializeJobListRow);
+  const recentJobs = recentRows.map(serializeJobListRow);
 
   return NextResponse.json(
     {

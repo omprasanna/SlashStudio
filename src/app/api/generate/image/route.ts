@@ -1,12 +1,10 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ulid } from "ulid";
-import { db, mediaAssets, messages, sqlite, threads } from "@/db";
-import { ensureMediaDirectories } from "@/db/paths";
+import { firstRow, getDb, mediaAssets, messages, threads } from "@/db";
 import { apiErrorResponse, getRequestAuthContext } from "@/lib/auth";
 import { serializeAdminAsset } from "@/lib/media/access";
+import { deleteMediaBlob, putMediaBlob } from "@/lib/media/blob-storage";
 import { handleProviderRouteError } from "@/lib/providers/http";
 import { detectImageExtension } from "@/lib/providers/image/utils";
 import { routeImageGenerate } from "@/lib/providers/router";
@@ -14,6 +12,8 @@ import {
   parseGenerationFlags,
   type GenerationFlags,
 } from "@/lib/providers/types";
+
+export const maxDuration = 60;
 
 interface GenerateImageBody {
   threadId?: string | null;
@@ -72,13 +72,16 @@ export async function POST(request: Request) {
 
   const isEphemeralByok = auth.mode === "byok";
   let threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
+  const db = getDb();
 
   if (!isEphemeralByok && auth.isAdmin && threadId) {
-    const existing = db
-      .select({ id: threads.id })
-      .from(threads)
-      .where(eq(threads.id, threadId))
-      .get();
+    const existing = firstRow(
+      await db
+        .select({ id: threads.id })
+        .from(threads)
+        .where(eq(threads.id, threadId))
+        .limit(1)
+    );
     if (!existing) {
       return apiErrorResponse("NOT_FOUND", "Thread not found.", 404);
     }
@@ -145,51 +148,59 @@ export async function POST(request: Request) {
     );
   }
 
-  const dirs = ensureMediaDirectories();
   const ext = detectImageExtension(routed.mimeType);
   const fileName = `${assetId}.${ext}`;
   const relativePath = `images/${fileName}`;
-  const diskPath = path.join(/*turbopackIgnore: true*/ dirs.images, fileName);
 
-  await fs.writeFile(/*turbopackIgnore: true*/ diskPath, routed.buffer);
+  try {
+    await putMediaBlob(relativePath, routed.buffer, routed.mimeType);
+  } catch (err) {
+    console.error("[generate/image] Failed to upload image blob:", err);
+    return apiErrorResponse(
+      "PROVIDER_ERROR",
+      "Failed to save generated image.",
+      500
+    );
+  }
 
   const userMessageId = ulid();
   const assistantMessageId = ulid();
   const flagsJson = flags ? JSON.stringify(flags) : null;
 
-  const persistAll = sqlite.transaction(() => {
-    if (!threadId) {
-      threadId = ulid();
-      const title =
-        originalPrompt.length > 48
-          ? `${originalPrompt.slice(0, 48).trim()}...`
-          : originalPrompt;
-      db.insert(threads)
-        .values({
+  let persisted: boolean;
+  try {
+    persisted = await db.transaction(async (tx) => {
+      if (!threadId) {
+        threadId = ulid();
+        const title =
+          originalPrompt.length > 48
+            ? `${originalPrompt.slice(0, 48).trim()}...`
+            : originalPrompt;
+        await tx.insert(threads).values({
           id: threadId,
           title,
           isShowcase: false,
           createdAt: now,
           updatedAt: now,
-        })
-        .run();
-    } else {
-      const existingThread = db
-        .select({ id: threads.id })
-        .from(threads)
-        .where(eq(threads.id, threadId))
-        .get();
-      if (!existingThread) {
-        return false;
+        });
+      } else {
+        const existingThread = firstRow(
+          await tx
+            .select({ id: threads.id })
+            .from(threads)
+            .where(eq(threads.id, threadId))
+            .limit(1)
+        );
+        if (!existingThread) {
+          return false;
+        }
+        await tx
+          .update(threads)
+          .set({ updatedAt: now })
+          .where(eq(threads.id, threadId));
       }
-      db.update(threads)
-        .set({ updatedAt: now })
-        .where(eq(threads.id, threadId))
-        .run();
-    }
 
-    db.insert(messages)
-      .values({
+      await tx.insert(messages).values({
         id: userMessageId,
         threadId,
         role: "user",
@@ -202,11 +213,9 @@ export async function POST(request: Request) {
         modelUsed: null,
         fallbackReason: null,
         createdAt: now,
-      })
-      .run();
+      });
 
-    db.insert(messages)
-      .values({
+      await tx.insert(messages).values({
         id: assistantMessageId,
         threadId,
         role: "assistant",
@@ -219,11 +228,9 @@ export async function POST(request: Request) {
         modelUsed: routed.model,
         fallbackReason: routed.fallbackReason,
         createdAt: now + 1,
-      })
-      .run();
+      });
 
-    db.insert(mediaAssets)
-      .values({
+      await tx.insert(mediaAssets).values({
         id: assetId,
         threadId,
         messageId: assistantMessageId,
@@ -245,19 +252,12 @@ export async function POST(request: Request) {
         status: "active",
         expiresAt: null,
         createdAt: now + 1,
-      })
-      .run();
-    return true;
-  });
-
-  try {
-    const persisted = persistAll();
-    if (!persisted) {
-      await fs.unlink(/*turbopackIgnore: true*/ diskPath).catch(() => {});
-      return apiErrorResponse("NOT_FOUND", "Thread not found.", 404);
-    }
-  } catch {
-    await fs.unlink(/*turbopackIgnore: true*/ diskPath).catch(() => {});
+      });
+      return true;
+    });
+  } catch (err) {
+    console.error("[generate/image] Failed to persist image metadata:", err);
+    await deleteMediaBlob(relativePath).catch(() => {});
     return apiErrorResponse(
       "PROVIDER_ERROR",
       "Failed to save generated image.",
@@ -265,21 +265,30 @@ export async function POST(request: Request) {
     );
   }
 
-  const savedMessage = db
-    .select()
-    .from(messages)
-    .where(eq(messages.id, assistantMessageId))
-    .get();
-  const savedAsset = db
-    .select()
-    .from(mediaAssets)
-    .where(eq(mediaAssets.id, assetId))
-    .get();
+  if (!persisted) {
+    await deleteMediaBlob(relativePath).catch(() => {});
+    return apiErrorResponse("NOT_FOUND", "Thread not found.", 404);
+  }
+
+  const [savedMessage, savedAsset] = await Promise.all([
+    db
+      .select()
+      .from(messages)
+      .where(eq(messages.id, assistantMessageId))
+      .limit(1)
+      .then(firstRow),
+    db
+      .select()
+      .from(mediaAssets)
+      .where(eq(mediaAssets.id, assetId))
+      .limit(1)
+      .then(firstRow),
+  ]);
 
   return NextResponse.json(
     {
       threadId,
-      message: savedMessage,
+      message: savedMessage ?? null,
       asset: savedAsset ? serializeAdminAsset(savedAsset) : null,
       provider: routed.provider,
       model: routed.model,

@@ -1,6 +1,6 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { db, jobs, messages, sqlite } from "@/db";
+import { firstRow, getDb, jobs, messages } from "@/db";
 import { apiErrorResponse, requireAdminResponse } from "@/lib/auth";
 import {
   abortJobExecution,
@@ -18,7 +18,10 @@ export async function POST(
   }
 
   const { id } = await context.params;
-  const existing = db.select().from(jobs).where(eq(jobs.id, id)).get();
+  const db = getDb();
+  const existing = firstRow(
+    await db.select().from(jobs).where(eq(jobs.id, id)).limit(1)
+  );
   if (!existing) {
     return apiErrorResponse("NOT_FOUND", "Job not found.", 404);
   }
@@ -32,40 +35,42 @@ export async function POST(
   }
 
   const now = Date.now();
-  const cancelTx = sqlite.transaction(() => {
-    const result = db
-      .update(jobs)
-      .set({
-        status: "cancelled",
-        progressMessage: "Cancelled",
-        queuePosition: null,
-        completedAt: now,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(jobs.id, id),
-          inArray(jobs.status, ["queued", "processing"])
+  const cancelledJob = await db.transaction(async (tx) => {
+    const updated = firstRow(
+      await tx
+        .update(jobs)
+        .set({
+          status: "cancelled",
+          progressMessage: "Cancelled",
+          queuePosition: null,
+          completedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(jobs.id, id),
+            inArray(jobs.status, ["queued", "processing"])
+          )
         )
-      )
-      .run();
+        .returning()
+    );
 
-    if (result.changes === 1 && existing.messageId) {
-      db.update(messages)
+    if (updated && existing.messageId) {
+      await tx
+        .update(messages)
         .set({
           content: "Video generation cancelled.",
         })
-        .where(eq(messages.id, existing.messageId))
-        .run();
+        .where(eq(messages.id, existing.messageId));
     }
 
-    return result.changes;
+    return updated ?? null;
   });
 
-  const changes = cancelTx();
-
-  if (changes !== 1) {
-    const latest = db.select().from(jobs).where(eq(jobs.id, id)).get();
+  if (!cancelledJob) {
+    const latest = firstRow(
+      await db.select().from(jobs).where(eq(jobs.id, id)).limit(1)
+    );
     if (latest?.status === "cancelled") {
       return NextResponse.json(
         { cancelled: true, job: latest },
@@ -80,12 +85,11 @@ export async function POST(
   }
 
   abortJobExecution(id);
-  const updated = db.select().from(jobs).where(eq(jobs.id, id)).get();
-  if (updated) emitJobUpdate(updated);
-  refreshQueuePositions();
+  emitJobUpdate(cancelledJob);
+  await refreshQueuePositions();
 
   return NextResponse.json(
-    { cancelled: true, job: updated },
+    { cancelled: true, job: cancelledJob },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );
 }

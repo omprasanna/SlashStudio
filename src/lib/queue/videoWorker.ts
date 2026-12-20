@@ -1,18 +1,15 @@
 import { EventEmitter } from "node:events";
-import fs from "node:fs/promises";
-import path from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import { ulid } from "ulid";
 import {
-  db,
+  firstRow,
+  getDb,
   jobs,
   mediaAssets,
   messages,
-  sqlite,
   threads,
   type Job,
 } from "@/db";
-import { ensureMediaDirectories } from "@/db/paths";
 import { getAdminSettings } from "@/lib/admin/settings";
 import type { ByokCredentials, RequestAuthContext } from "@/lib/auth/context";
 import {
@@ -20,6 +17,7 @@ import {
   toJobUpdateEvent,
   type JobUpdateEvent,
 } from "@/lib/jobs/types";
+import { deleteMediaBlob, putMediaBlob } from "@/lib/media/blob-storage";
 import {
   SUPPORTED_VIDEO_EXTENSIONS,
   validateVideoPayload,
@@ -36,11 +34,7 @@ import { createVideoPoster } from "./poster";
 const JOB_UPDATE_EVENT = "job_update";
 
 interface JobWorkerState {
-  initialized: boolean;
-  running: boolean;
-  scheduled: boolean;
   activeControllers: Map<string, AbortController>;
-  jobByokCredentials: Map<string, ByokCredentials>;
   emitter: EventEmitter;
 }
 
@@ -59,20 +53,9 @@ function createEmitter(): EventEmitter {
 function getWorkerState(): JobWorkerState {
   if (!globalForWorker.__slashstudioJobWorker) {
     globalForWorker.__slashstudioJobWorker = {
-      initialized: false,
-      running: false,
-      scheduled: false,
       activeControllers: new Map(),
-      jobByokCredentials: new Map(),
       emitter: createEmitter(),
     };
-  } else {
-    if (!globalForWorker.__slashstudioJobWorker.jobByokCredentials) {
-      globalForWorker.__slashstudioJobWorker.jobByokCredentials = new Map();
-    }
-    if (!globalForWorker.__slashstudioJobWorker.emitter) {
-      globalForWorker.__slashstudioJobWorker.emitter = createEmitter();
-    }
   }
   return globalForWorker.__slashstudioJobWorker;
 }
@@ -81,28 +64,13 @@ export function getJobWorkerEmitter(): EventEmitter {
   return getWorkerState().emitter;
 }
 
-/**
- * Holds BYOK credentials strictly in RAM for an Admin+BYOK queued job.
- * Never persisted to SQLite or disk, and wiped as soon as the job ends.
- */
-export function registerJobByokCredentials(
-  jobId: string,
-  byok: ByokCredentials
-): void {
-  getWorkerState().jobByokCredentials.set(jobId, byok);
-}
-
-export function clearJobByokCredentials(jobId: string): void {
-  getWorkerState().jobByokCredentials.delete(jobId);
-}
-
 function broadcastEvent(event: JobUpdateEvent): void {
   const emitter = getWorkerState().emitter;
   for (const listener of emitter.rawListeners(JOB_UPDATE_EVENT)) {
     try {
       (listener as (ev: JobUpdateEvent) => void)(event);
     } catch {
-      // A disconnected SSE client must never break job processing.
+      // A disconnected listener must never break job processing.
     }
   }
 }
@@ -111,139 +79,36 @@ export function emitJobUpdate(job: Job): void {
   broadcastEvent(toJobUpdateEvent(job));
 }
 
-export function subscribeToJobUpdates(
-  listener: (event: JobUpdateEvent) => void
-): () => void {
-  const emitter = getWorkerState().emitter;
-  emitter.on(JOB_UPDATE_EVENT, listener);
-  return () => {
-    emitter.off(JOB_UPDATE_EVENT, listener);
-  };
+export function abortJobExecution(jobId: string): boolean {
+  const controller = getWorkerState().activeControllers.get(jobId);
+  if (!controller) return false;
+  controller.abort();
+  return true;
 }
 
-function initializeWorkerStateOnce(): void {
-  const state = getWorkerState();
-  if (state.initialized) return;
-  state.initialized = true;
-
-  // Recover jobs that were left in `processing` after a process restart.
+export async function refreshQueuePositions(): Promise<void> {
   try {
-    const now = Date.now();
-    const processingJobs = db
-      .select()
-      .from(jobs)
-      .where(eq(jobs.status, "processing"))
-      .all();
-
-    for (const job of processingJobs) {
-      if (state.activeControllers.has(job.id)) continue;
-      db.update(jobs)
-        .set({
-          status: "queued",
-          startedAt: null,
-          queuePosition: null,
-          progressMessage: "Requeued after server restart",
-          updatedAt: now,
-        })
-        .where(and(eq(jobs.id, job.id), eq(jobs.status, "processing")))
-        .run();
-    }
-  } catch {
-    // Ignore recovery failures during early startup (e.g. missing tables).
-  }
-}
-
-export function refreshQueuePositions(): void {
-  try {
-    const queued = db
+    const db = getDb();
+    const queued = await db
       .select()
       .from(jobs)
       .where(eq(jobs.status, "queued"))
-      .orderBy(asc(jobs.createdAt), asc(jobs.id))
-      .all();
+      .orderBy(asc(jobs.createdAt), asc(jobs.id));
     const now = Date.now();
 
     for (let index = 0; index < queued.length; index++) {
       const position = index + 1;
       const job = queued[index];
       if (job.queuePosition === position) continue;
-      db.update(jobs)
+      await db
+        .update(jobs)
         .set({ queuePosition: position, updatedAt: now })
-        .where(eq(jobs.id, job.id))
-        .run();
+        .where(eq(jobs.id, job.id));
       broadcastEvent(toJobUpdateEvent({ ...job, queuePosition: position }));
     }
   } catch {
     // Queue position metadata is best-effort.
   }
-}
-
-export function initializeJobWorker(): void {
-  initializeWorkerStateOnce();
-  refreshQueuePositions();
-  wakeJobWorker();
-}
-
-export function wakeJobWorker(): void {
-  initializeWorkerStateOnce();
-  const state = getWorkerState();
-  if (state.running || state.scheduled) return;
-  state.scheduled = true;
-
-  setTimeout(() => {
-    state.scheduled = false;
-    void processQueue();
-  }, 0);
-}
-
-export function abortJobExecution(jobId: string): boolean {
-  const state = getWorkerState();
-  state.jobByokCredentials.delete(jobId);
-  const controller = state.activeControllers.get(jobId);
-  if (!controller) return false;
-  controller.abort();
-  return true;
-}
-
-function claimNextQueuedJob(): Job | null {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const candidate = db
-      .select()
-      .from(jobs)
-      .where(eq(jobs.status, "queued"))
-      .orderBy(asc(jobs.createdAt), asc(jobs.id))
-      .limit(1)
-      .get();
-    if (!candidate) return null;
-
-    const now = Date.now();
-    const claimed = db
-      .update(jobs)
-      .set({
-        status: "processing",
-        startedAt: now,
-        updatedAt: now,
-        queuePosition: null,
-        progressMessage: "Starting video generation...",
-        errorMessage: null,
-      })
-      .where(and(eq(jobs.id, candidate.id), eq(jobs.status, "queued")))
-      .run();
-
-    if (claimed.changes !== 1) continue;
-
-    const job = db
-      .select()
-      .from(jobs)
-      .where(eq(jobs.id, candidate.id))
-      .get();
-    if (!job) return null;
-
-    emitJobUpdate(job);
-    refreshQueuePositions();
-    return job;
-  }
-  return null;
 }
 
 function formatProgressWithElapsed(
@@ -257,7 +122,11 @@ function formatProgressWithElapsed(
       ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000))
       : 0;
   const parts: string[] = [rawMessage];
-  if (typeof queuePosition === "number" && queuePosition > 0 && !rawMessage.includes("#")) {
+  if (
+    typeof queuePosition === "number" &&
+    queuePosition > 0 &&
+    !rawMessage.includes("#")
+  ) {
     parts.push(`queue #${queuePosition}`);
   }
   if (elapsedSec > 0) {
@@ -266,25 +135,54 @@ function formatProgressWithElapsed(
   return parts.join(" · ");
 }
 
-async function processJob(job: Job): Promise<void> {
+/**
+ * Claims and executes a single queued video job inside a Fluid Compute
+ * `after()` callback. BYOK credentials are passed directly in memory and are
+ * never written to Postgres or Blob storage.
+ */
+export async function processSpecificJob(
+  jobId: string,
+  byok?: ByokCredentials | null
+): Promise<void> {
+  const db = getDb();
   const state = getWorkerState();
+  const nowStart = Date.now();
+
+  const claimed = firstRow(
+    await db
+      .update(jobs)
+      .set({
+        status: "processing",
+        startedAt: nowStart,
+        updatedAt: nowStart,
+        queuePosition: null,
+        progressMessage: "Starting video generation...",
+        errorMessage: null,
+      })
+      .where(and(eq(jobs.id, jobId), eq(jobs.status, "queued")))
+      .returning()
+  );
+
+  if (!claimed) {
+    return;
+  }
+
+  emitJobUpdate(claimed);
+  await refreshQueuePositions();
+
   const controller = new AbortController();
-  state.activeControllers.set(job.id, controller);
-  let diskPath: string | null = null;
-  let posterDiskPath: string | null = null;
-  let activeByok: ByokCredentials | null = null;
+  state.activeControllers.set(claimed.id, controller);
+  let uploadedVideoPath: string | null = null;
+  let uploadedPosterPath: string | null = null;
+  const activeByok = byok ?? null;
+  let progressChain: Promise<void> = Promise.resolve();
 
   try {
-    const payload = parseJobPayload(job.payloadJson);
+    const payload = parseJobPayload(claimed.payloadJson);
     if (!payload || !payload.prompt.trim()) {
       throw new Error("Video job payload is invalid.");
     }
 
-    const current = db.select().from(jobs).where(eq(jobs.id, job.id)).get();
-    if (!current || current.status !== "processing") return;
-
-    const inMemoryByok = state.jobByokCredentials.get(job.id) ?? null;
-    activeByok = inMemoryByok;
     const normalizedPreferred = normalizeProviderId(payload.preferredProvider);
     const preferredNeedsByok = Boolean(
       normalizedPreferred &&
@@ -292,7 +190,7 @@ async function processJob(job: Job): Promise<void> {
         DEFAULT_ADAPTER_REGISTRY.video[normalizedPreferred] &&
         !DEFAULT_ADAPTER_REGISTRY.video[normalizedPreferred]!.adminPoolEligible
     );
-    if ((payload.requiresByok || preferredNeedsByok) && !inMemoryByok) {
+    if ((payload.requiresByok || preferredNeedsByok) && !activeByok) {
       const target = payload.byokProvider || normalizedPreferred || "BYOK";
       throw new Error(
         `BYOK credentials for ${target} are no longer available in memory. Submit a new request with your BYOK key.`
@@ -303,14 +201,14 @@ async function processJob(job: Job): Promise<void> {
       mode: "admin",
       isAdmin: true,
       session: { role: "admin", iat: 0, exp: 0, jti: "job-worker" },
-      byok: inMemoryByok,
+      byok: activeByok,
     };
 
     let sourceImage;
-    if (job.jobType === "i2v") {
+    if (claimed.jobType === "i2v") {
       sourceImage = await resolveImageInput({
         auth,
-        sourceAssetId: payload.sourceAssetId ?? job.sourceAssetId ?? null,
+        sourceAssetId: payload.sourceAssetId ?? claimed.sourceAssetId ?? null,
         sourceImageBase64: payload.sourceImageBase64 ?? null,
         sourceImageMimeType: payload.sourceImageMimeType ?? null,
       });
@@ -322,64 +220,79 @@ async function processJob(job: Job): Promise<void> {
     const output = await routeVideoGenerate({
       auth,
       request: {
-        mode: job.jobType === "i2v" ? "i2v" : "t2v",
+        mode: claimed.jobType === "i2v" ? "i2v" : "t2v",
         prompt: payload.prompt,
         flags: payload.flags,
         sourceImage,
         signal: controller.signal,
         onProgress: (update) => {
           if (controller.signal.aborted) return;
-          const live = db
-            .select()
-            .from(jobs)
-            .where(eq(jobs.id, job.id))
-            .get();
-          if (!live || live.status !== "processing") return;
+          progressChain = progressChain
+            .then(async () => {
+              if (controller.signal.aborted) return;
+              const live = firstRow(
+                await db
+                  .select()
+                  .from(jobs)
+                  .where(eq(jobs.id, claimed.id))
+                  .limit(1)
+              );
+              if (!live || live.status !== "processing") {
+                controller.abort();
+                return;
+              }
 
-          const now = Date.now();
-          const updates: {
-            updatedAt: number;
-            progressMessage?: string;
-            queuePosition?: number | null;
-            modelUsed?: string;
-          } = { updatedAt: now };
+              const now = Date.now();
+              const updates: {
+                updatedAt: number;
+                progressMessage?: string;
+                queuePosition?: number | null;
+                modelUsed?: string;
+              } = { updatedAt: now };
 
-          const formattedMessage = formatProgressWithElapsed(
-            update.message,
-            update.queuePosition,
-            live.startedAt
-          );
-          if (formattedMessage !== undefined) {
-            updates.progressMessage = formattedMessage;
-          }
-          if (update.queuePosition !== undefined) {
-            updates.queuePosition = update.queuePosition ?? null;
-          }
-          if (update.model) {
-            updates.modelUsed = update.model;
-          }
+              const formattedMessage = formatProgressWithElapsed(
+                update.message,
+                update.queuePosition,
+                live.startedAt
+              );
+              if (formattedMessage !== undefined) {
+                updates.progressMessage = formattedMessage;
+              }
+              if (update.queuePosition !== undefined) {
+                updates.queuePosition = update.queuePosition ?? null;
+              }
+              if (update.model) {
+                updates.modelUsed = update.model;
+              }
 
-          db.update(jobs)
-            .set(updates)
-            .where(and(eq(jobs.id, job.id), eq(jobs.status, "processing")))
-            .run();
-          const updated = db
-            .select()
-            .from(jobs)
-            .where(eq(jobs.id, job.id))
-            .get();
-          if (updated) emitJobUpdate(updated);
+              const updated = firstRow(
+                await db
+                  .update(jobs)
+                  .set(updates)
+                  .where(
+                    and(
+                      eq(jobs.id, claimed.id),
+                      eq(jobs.status, "processing")
+                    )
+                  )
+                  .returning()
+              );
+              if (updated) emitJobUpdate(updated);
+            })
+            .catch(() => {
+              // Progress persistence is best-effort.
+            });
         },
       },
       preferredProvider: payload.preferredProvider ?? null,
       preferredModel: payload.preferredModel ?? null,
     });
 
-    const afterGeneration = db
-      .select()
-      .from(jobs)
-      .where(eq(jobs.id, job.id))
-      .get();
+    await progressChain;
+
+    const afterGeneration = firstRow(
+      await db.select().from(jobs).where(eq(jobs.id, claimed.id)).limit(1)
+    );
     if (
       !afterGeneration ||
       afterGeneration.status !== "processing" ||
@@ -395,45 +308,41 @@ async function processJob(job: Job): Promise<void> {
 
     const now = Date.now();
     const assetId = ulid();
-    const dirs = ensureMediaDirectories();
     const fileName = `${assetId}.${SUPPORTED_VIDEO_EXTENSIONS[validatedMime]}`;
     const relativePath = `videos/${fileName}`;
-    diskPath = path.join(/*turbopackIgnore: true*/ dirs.videos, fileName);
-    await fs.writeFile(/*turbopackIgnore: true*/ diskPath, output.buffer);
 
-    const sourceAssetId = payload.sourceAssetId ?? job.sourceAssetId ?? null;
+    await putMediaBlob(relativePath, output.buffer, validatedMime);
+    uploadedVideoPath = relativePath;
+
+    const sourceAssetId = payload.sourceAssetId ?? claimed.sourceAssetId ?? null;
     const poster = await createVideoPoster({
       assetId,
-      videoDiskPath: diskPath,
       sourceAssetId,
       sourceImage,
-      mediaDirs: dirs,
       signal: controller.signal,
     });
     if (poster) {
-      posterDiskPath = poster.diskPath;
+      uploadedPosterPath = poster.relativePath;
     }
 
-    const beforeCommit = db
-      .select()
-      .from(jobs)
-      .where(eq(jobs.id, job.id))
-      .get();
+    const beforeCommit = firstRow(
+      await db.select().from(jobs).where(eq(jobs.id, claimed.id)).limit(1)
+    );
     if (
       !beforeCommit ||
       beforeCommit.status !== "processing" ||
       controller.signal.aborted
     ) {
-      await fs.unlink(/*turbopackIgnore: true*/ diskPath).catch(() => {});
-      if (posterDiskPath) {
-        await fs.unlink(/*turbopackIgnore: true*/ posterDiskPath).catch(() => {});
+      await deleteMediaBlob(uploadedVideoPath).catch(() => {});
+      if (uploadedPosterPath) {
+        await deleteMediaBlob(uploadedPosterPath).catch(() => {});
       }
-      diskPath = null;
-      posterDiskPath = null;
+      uploadedVideoPath = null;
+      uploadedPosterPath = null;
       return;
     }
 
-    const retentionHours = getAdminSettings().video_retention_hours;
+    const retentionHours = (await getAdminSettings()).video_retention_hours;
     const expiresAt =
       retentionHours === null
         ? null
@@ -444,103 +353,104 @@ async function processJob(job: Job): Promise<void> {
         ? payload.enhancedPrompt.trim()
         : null;
 
-    const persist = sqlite.transaction(() => {
-      const still = db.select().from(jobs).where(eq(jobs.id, job.id)).get();
-      if (!still || still.status !== "processing") return false;
+    const committed = await db.transaction(async (tx) => {
+      const still = firstRow(
+        await tx.select().from(jobs).where(eq(jobs.id, claimed.id)).limit(1)
+      );
+      if (!still || still.status !== "processing") return null;
 
-      db.insert(mediaAssets)
-        .values({
-          id: assetId,
-          threadId: job.threadId,
-          messageId: job.messageId,
-          sourceAssetId,
-          type: "video",
-          filePath: relativePath,
-          posterPath: poster?.relativePath ?? null,
-          mimeType: validatedMime,
-          fileSizeBytes: output.buffer.length,
-          width: output.width,
-          height: output.height,
-          durationSec: output.durationSec,
-          prompt: payload.prompt,
-          enhancedPrompt,
-          providerUsed: output.provider,
-          modelUsed: output.model,
-          isPinned: false,
-          isShowcase: false,
-          status: "active",
-          expiresAt,
-          createdAt: now,
-        })
-        .run();
+      await tx.insert(mediaAssets).values({
+        id: assetId,
+        threadId: claimed.threadId,
+        messageId: claimed.messageId,
+        sourceAssetId,
+        type: "video",
+        filePath: relativePath,
+        posterPath: poster?.relativePath ?? null,
+        mimeType: validatedMime,
+        fileSizeBytes: output.buffer.length,
+        width: output.width,
+        height: output.height,
+        durationSec: output.durationSec,
+        prompt: payload.prompt,
+        enhancedPrompt,
+        providerUsed: output.provider,
+        modelUsed: output.model,
+        isPinned: false,
+        isShowcase: false,
+        status: "active",
+        expiresAt,
+        createdAt: now,
+      });
 
-      db.update(jobs)
-        .set({
-          status: "ready",
-          mediaAssetId: assetId,
-          providerUsed: output.provider,
-          modelUsed: output.model,
-          progressMessage: "Video ready",
-          errorMessage: null,
-          queuePosition: null,
-          completedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(jobs.id, job.id))
-        .run();
+      const completedJob = firstRow(
+        await tx
+          .update(jobs)
+          .set({
+            status: "ready",
+            mediaAssetId: assetId,
+            providerUsed: output.provider,
+            modelUsed: output.model,
+            progressMessage: "Video ready",
+            errorMessage: null,
+            queuePosition: null,
+            completedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(jobs.id, claimed.id))
+          .returning()
+      );
 
-      if (job.messageId) {
-        db.update(messages)
+      if (claimed.messageId) {
+        await tx
+          .update(messages)
           .set({
             content: `Generated ${
-              job.jobType === "i2v" ? "animation" : "video"
+              claimed.jobType === "i2v" ? "animation" : "video"
             } for "${payload.prompt}"`,
             providerUsed: output.provider,
             modelUsed: output.model,
             fallbackReason: output.fallbackReason,
           })
-          .where(eq(messages.id, job.messageId))
-          .run();
+          .where(eq(messages.id, claimed.messageId));
       }
 
-      db.update(threads)
+      await tx
+        .update(threads)
         .set({ updatedAt: now })
-        .where(eq(threads.id, job.threadId))
-        .run();
+        .where(eq(threads.id, claimed.threadId));
 
-      return true;
+      return completedJob ?? null;
     });
 
-    const committed = persist();
     if (!committed) {
-      await fs.unlink(/*turbopackIgnore: true*/ diskPath).catch(() => {});
-      if (posterDiskPath) {
-        await fs.unlink(/*turbopackIgnore: true*/ posterDiskPath).catch(() => {});
+      await deleteMediaBlob(uploadedVideoPath).catch(() => {});
+      if (uploadedPosterPath) {
+        await deleteMediaBlob(uploadedPosterPath).catch(() => {});
       }
-      diskPath = null;
-      posterDiskPath = null;
+      uploadedVideoPath = null;
+      uploadedPosterPath = null;
       return;
     }
-    diskPath = null;
-    posterDiskPath = null;
 
-    const completed = db
-      .select()
-      .from(jobs)
-      .where(eq(jobs.id, job.id))
-      .get();
-    if (completed) emitJobUpdate(completed);
+    uploadedVideoPath = null;
+    uploadedPosterPath = null;
+    emitJobUpdate(committed);
   } catch (error) {
-    if (diskPath) {
-      await fs.unlink(/*turbopackIgnore: true*/ diskPath).catch(() => {});
-      diskPath = null;
+    await progressChain;
+
+    if (uploadedVideoPath) {
+      await deleteMediaBlob(uploadedVideoPath).catch(() => {});
+      uploadedVideoPath = null;
     }
-    if (posterDiskPath) {
-      await fs.unlink(/*turbopackIgnore: true*/ posterDiskPath).catch(() => {});
-      posterDiskPath = null;
+    if (uploadedPosterPath) {
+      await deleteMediaBlob(uploadedPosterPath).catch(() => {});
+      uploadedPosterPath = null;
     }
 
-    const current = db.select().from(jobs).where(eq(jobs.id, job.id)).get();
+    const current = firstRow(
+      await db.select().from(jobs).where(eq(jobs.id, claimed.id)).limit(1)
+    );
     if (
       !current ||
       current.status === "cancelled" ||
@@ -554,67 +464,35 @@ async function processJob(job: Job): Promise<void> {
       [activeByok?.apiKey, activeByok?.accountId]
     );
     const now = Date.now();
-    const failedUpdate = db
-      .update(jobs)
-      .set({
-        status: "failed",
-        errorMessage: message,
-        progressMessage: "Failed",
-        queuePosition: null,
-        completedAt: now,
-        updatedAt: now,
-      })
-      .where(and(eq(jobs.id, job.id), eq(jobs.status, "processing")))
-      .run();
+    const failedJob = firstRow(
+      await db
+        .update(jobs)
+        .set({
+          status: "failed",
+          errorMessage: message,
+          progressMessage: "Failed",
+          queuePosition: null,
+          completedAt: now,
+          updatedAt: now,
+        })
+        .where(and(eq(jobs.id, claimed.id), eq(jobs.status, "processing")))
+        .returning()
+    );
 
-    if (failedUpdate.changes === 1) {
-      if (job.messageId) {
-        db.update(messages)
+    if (failedJob) {
+      if (claimed.messageId) {
+        await db
+          .update(messages)
           .set({
             content: `Video generation failed: ${message}`,
             fallbackReason: message.slice(0, 500),
           })
-          .where(eq(messages.id, job.messageId))
-          .run();
+          .where(eq(messages.id, claimed.messageId));
       }
-      const failed = db
-        .select()
-        .from(jobs)
-        .where(eq(jobs.id, job.id))
-        .get();
-      if (failed) emitJobUpdate(failed);
+      emitJobUpdate(failedJob);
     }
   } finally {
-    state.jobByokCredentials.delete(job.id);
-    state.activeControllers.delete(job.id);
-    refreshQueuePositions();
-  }
-}
-
-async function processQueue(): Promise<void> {
-  const state = getWorkerState();
-  if (state.running) return;
-  state.running = true;
-
-  try {
-    while (true) {
-      const nextJob = claimNextQueuedJob();
-      if (!nextJob) break;
-      await processJob(nextJob);
-    }
-  } finally {
-    state.running = false;
-  }
-
-  try {
-    const pending = db
-      .select({ id: jobs.id })
-      .from(jobs)
-      .where(eq(jobs.status, "queued"))
-      .limit(1)
-      .get();
-    if (pending) wakeJobWorker();
-  } catch {
-    // Ignore polling errors.
+    state.activeControllers.delete(claimed.id);
+    await refreshQueuePositions();
   }
 }

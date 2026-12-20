@@ -39,7 +39,7 @@ export async function POST(request: Request) {
   }
   const showPrompt = body.showPrompt === undefined ? true : body.showPrompt;
 
-  const result = createOrGetShareLink({ mediaAssetId, showPrompt });
+  const result = await createOrGetShareLink({ mediaAssetId, showPrompt });
   if (!result.ok) {
     if (result.reason === "not_found") {
       return apiErrorResponse("NOT_FOUND", "Media not found.", 404);

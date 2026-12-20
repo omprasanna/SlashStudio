@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
-import { db, jobs, mediaAssets, messages, threads } from "@/db";
+import { firstRow, getDb, jobs, mediaAssets, messages, threads } from "@/db";
 import { getRequestAuthContext } from "@/lib/auth";
 import { parseJobPayload } from "@/lib/jobs/types";
 import { serializeAdminAsset, serializePublicAsset } from "@/lib/media/access";
@@ -50,7 +50,7 @@ function serializeWorkspaceJob(row: typeof jobs.$inferSelect): WorkspaceJob {
   };
 }
 
-function getWorkspaceServerData(
+async function getWorkspaceServerData(
   isAdmin: boolean,
   requestedThreadId: string | null
 ) {
@@ -63,42 +63,41 @@ function getWorkspaceServerData(
   let initialAllMedia: WorkspaceMediaAsset[] = [];
 
   if (isAdmin) {
-    initialThreads = db
-      .select()
-      .from(threads)
-      .orderBy(desc(threads.updatedAt))
-      .all();
+    const db = getDb();
+    const [threadRows, activeJobRows, recentJobRows, mediaRows] =
+      await Promise.all([
+        db.select().from(threads).orderBy(desc(threads.updatedAt)),
+        db
+          .select()
+          .from(jobs)
+          .where(inArray(jobs.status, ["queued", "processing"]))
+          .orderBy(asc(jobs.createdAt), asc(jobs.id)),
+        db
+          .select()
+          .from(jobs)
+          .where(inArray(jobs.status, ["ready", "failed", "cancelled"]))
+          .orderBy(desc(jobs.updatedAt), desc(jobs.createdAt))
+          .limit(20),
+        db
+          .select()
+          .from(mediaAssets)
+          .where(
+            and(
+              ne(mediaAssets.status, "deleted"),
+              inArray(mediaAssets.type, ["image", "video"])
+            )
+          )
+          .orderBy(desc(mediaAssets.createdAt))
+          .limit(24),
+      ]);
 
-    const activeJobRows = db
-      .select()
-      .from(jobs)
-      .where(inArray(jobs.status, ["queued", "processing"]))
-      .orderBy(asc(jobs.createdAt), asc(jobs.id))
-      .all();
+    initialThreads = threadRows;
     initialActiveJobs = activeJobRows.map(serializeWorkspaceJob);
-
-    const recentJobRows = db
-      .select()
-      .from(jobs)
-      .where(inArray(jobs.status, ["ready", "failed", "cancelled"]))
-      .orderBy(desc(jobs.updatedAt), desc(jobs.createdAt))
-      .limit(20)
-      .all();
     initialRecentJobs = recentJobRows.map(serializeWorkspaceJob);
 
-    const mediaRows = db
-      .select()
-      .from(mediaAssets)
-      .where(
-        and(
-          ne(mediaAssets.status, "deleted"),
-          inArray(mediaAssets.type, ["image", "video"])
-        )
-      )
-      .orderBy(desc(mediaAssets.createdAt))
-      .limit(24)
-      .all();
-    const mediaShareSlugs = getShareSlugMap(mediaRows.map((row) => row.id));
+    const mediaShareSlugs = await getShareSlugMap(
+      mediaRows.map((row) => row.id)
+    );
     initialAllMedia = mediaRows.map((row) =>
       serializeAdminAsset(row, {
         shareSlug: mediaShareSlugs.get(row.id) ?? null,
@@ -110,32 +109,29 @@ function getWorkspaceServerData(
       initialThreads.some((t) => t.id === requestedThreadId)
     ) {
       initialActiveThreadId = requestedThreadId;
-      const threadMsgs = db
-        .select()
-        .from(messages)
-        .where(eq(messages.threadId, requestedThreadId))
-        .orderBy(asc(messages.createdAt))
-        .all();
+      const [threadMsgs, threadAssets, threadJobRows] = await Promise.all([
+        db
+          .select()
+          .from(messages)
+          .where(eq(messages.threadId, requestedThreadId))
+          .orderBy(asc(messages.createdAt)),
+        db
+          .select()
+          .from(mediaAssets)
+          .where(
+            and(
+              eq(mediaAssets.threadId, requestedThreadId),
+              ne(mediaAssets.status, "deleted")
+            )
+          ),
+        db
+          .select()
+          .from(jobs)
+          .where(eq(jobs.threadId, requestedThreadId))
+          .orderBy(asc(jobs.createdAt), asc(jobs.id)),
+      ]);
 
-      const threadAssets = db
-        .select()
-        .from(mediaAssets)
-        .where(
-          and(
-            eq(mediaAssets.threadId, requestedThreadId),
-            ne(mediaAssets.status, "deleted")
-          )
-        )
-        .all();
-
-      const threadJobRows = db
-        .select()
-        .from(jobs)
-        .where(eq(jobs.threadId, requestedThreadId))
-        .orderBy(asc(jobs.createdAt), asc(jobs.id))
-        .all();
-
-      const threadShareSlugs = getShareSlugMap(
+      const threadShareSlugs = await getShareSlugMap(
         threadAssets.map((asset) => asset.id)
       );
       const assetsByMessageId = new Map<string, WorkspaceMediaAsset[]>();
@@ -176,8 +172,10 @@ function getWorkspaceServerData(
 }
 
 export default async function HomePage({ searchParams }: HomePageProps) {
-  const auth = await getRequestAuthContext();
-  const resolvedSearchParams = await searchParams;
+  const [auth, resolvedSearchParams] = await Promise.all([
+    getRequestAuthContext(),
+    searchParams,
+  ]);
   const requestedThreadId =
     typeof resolvedSearchParams.thread === "string"
       ? resolvedSearchParams.thread.trim()
@@ -192,38 +190,45 @@ export default async function HomePage({ searchParams }: HomePageProps) {
       : "";
   const initialDraft = rawDraft ? rawDraft.slice(0, 4000) : null;
 
-  const hudSnapshot = auth.isAdmin
-    ? getQuotaHudSnapshot()
-    : getPublicQuotaHudSnapshot();
+  const [hudSnapshot, data, showcaseData] = await Promise.all([
+    auth.isAdmin
+      ? getQuotaHudSnapshot()
+      : Promise.resolve(getPublicQuotaHudSnapshot()),
+    getWorkspaceServerData(auth.isAdmin, requestedThreadId),
+    getShowcaseData({
+      threadId: requestedThreadId,
+      includeMessages: true,
+    }),
+  ]);
   const initialHud: QuotaHudResponse = {
     mode: auth.isAdmin ? "admin" : auth.mode,
     ...hudSnapshot,
   };
 
-  const data = getWorkspaceServerData(auth.isAdmin, requestedThreadId);
-  const showcaseData = getShowcaseData({
-    threadId: requestedThreadId,
-    includeMessages: true,
-  });
-
   let initialAnimateAsset: WorkspaceMediaAsset | null = null;
   if (requestedAnimateId) {
-    const animateRow = db
-      .select()
-      .from(mediaAssets)
-      .where(
-        and(
-          eq(mediaAssets.id, requestedAnimateId),
-          eq(mediaAssets.status, "active"),
-          inArray(mediaAssets.type, auth.isAdmin ? ["image", "upload"] : ["image"])
+    const db = getDb();
+    const animateRow = firstRow(
+      await db
+        .select()
+        .from(mediaAssets)
+        .where(
+          and(
+            eq(mediaAssets.id, requestedAnimateId),
+            eq(mediaAssets.status, "active"),
+            inArray(
+              mediaAssets.type,
+              auth.isAdmin ? ["image", "upload"] : ["image"]
+            )
+          )
         )
-      )
-      .get();
+        .limit(1)
+    );
 
     if (animateRow) {
       if (auth.isAdmin) {
         const shareSlug =
-          getShareSlugMap([animateRow.id]).get(animateRow.id) ?? null;
+          (await getShareSlugMap([animateRow.id])).get(animateRow.id) ?? null;
         initialAnimateAsset = serializeAdminAsset(animateRow, { shareSlug });
       } else if (
         showcaseData.showcaseEnabled &&
@@ -231,7 +236,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
         animateRow.type === "image"
       ) {
         const shareSlug =
-          getShareSlugMap([animateRow.id]).get(animateRow.id) ?? null;
+          (await getShareSlugMap([animateRow.id])).get(animateRow.id) ?? null;
         initialAnimateAsset = serializePublicAsset(animateRow, { shareSlug });
       }
     }

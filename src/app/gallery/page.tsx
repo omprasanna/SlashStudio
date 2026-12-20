@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 async function getGalleryServerData(isAdmin: boolean) {
   const initialNowMs = new Date().getTime();
-  const initialData = queryGalleryMedia({
+  const initialData = await queryGalleryMedia({
     isAdmin,
     type: "all",
     filter: "all",
@@ -37,7 +37,7 @@ async function getGalleryServerData(isAdmin: boolean) {
 
   const [initialStorage, adminSettings] = await Promise.all([
     getStorageStats(),
-    Promise.resolve(getAdminSettings()),
+    getAdminSettings(),
   ]);
 
   return {

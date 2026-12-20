@@ -1,31 +1,6 @@
-import path from "node:path";
 import type { MediaAsset } from "@/db";
-import { getMediaDirs } from "@/db/paths";
 import type { RequestAuthContext } from "@/lib/auth/context";
-
-export function resolveSafeMediaPath(
-  rootDir: string,
-  relativePath: string
-): string | null {
-  const resolved = path.resolve(/*turbopackIgnore: true*/ rootDir, relativePath);
-  const rel = path.relative(rootDir, resolved);
-  if (
-    !rel ||
-    rel === ".." ||
-    rel.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(rel)
-  ) {
-    return null;
-  }
-  return resolved;
-}
-
-export function resolveAssetFilePath(
-  relativePath: string
-): string | null {
-  const dirs = getMediaDirs();
-  return resolveSafeMediaPath(dirs.root, relativePath);
-}
+export { normalizeBlobPathname } from "./blob-storage";
 
 export function canAccessAsset(
   asset: MediaAsset,

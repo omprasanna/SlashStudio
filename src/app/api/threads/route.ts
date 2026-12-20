@@ -1,7 +1,7 @@
 import { desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ulid } from "ulid";
-import { db, threads } from "@/db";
+import { firstRow, getDb, threads } from "@/db";
 import { getAdminSettings } from "@/lib/admin/settings";
 import {
   apiErrorResponse,
@@ -13,9 +13,10 @@ export async function GET(request: Request) {
   const auth = await getRequestAuthContext(request);
   const { searchParams } = new URL(request.url);
   const showcaseOnly = searchParams.get("showcaseOnly") === "true";
+  const db = getDb();
 
   if (!auth.isAdmin) {
-    const adminSettings = getAdminSettings();
+    const adminSettings = await getAdminSettings();
     if (!adminSettings.showcase_enabled) {
       return NextResponse.json(
         { threads: [] },
@@ -23,12 +24,11 @@ export async function GET(request: Request) {
       );
     }
 
-    const showcaseRows = db
+    const showcaseRows = await db
       .select()
       .from(threads)
       .where(eq(threads.isShowcase, true))
-      .orderBy(desc(threads.updatedAt))
-      .all();
+      .orderBy(desc(threads.updatedAt));
 
     return NextResponse.json(
       { threads: showcaseRows },
@@ -37,13 +37,12 @@ export async function GET(request: Request) {
   }
 
   const rows = showcaseOnly
-    ? db
+    ? await db
         .select()
         .from(threads)
         .where(eq(threads.isShowcase, true))
         .orderBy(desc(threads.updatedAt))
-        .all()
-    : db.select().from(threads).orderBy(desc(threads.updatedAt)).all();
+    : await db.select().from(threads).orderBy(desc(threads.updatedAt));
 
   return NextResponse.json(
     { threads: rows },
@@ -80,20 +79,23 @@ export async function POST(request: Request) {
 
   const now = Date.now();
   const id = ulid();
+  const db = getDb();
 
-  db.insert(threads)
-    .values({
-      id,
-      title,
-      isShowcase,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .run();
+  const created = firstRow(
+    await db
+      .insert(threads)
+      .values({
+        id,
+        title,
+        isShowcase,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning()
+  );
 
-  const created = db.select().from(threads).where(eq(threads.id, id)).get();
   return NextResponse.json(
-    { thread: created },
+    { thread: created ?? null },
     { status: 201, headers: { "Cache-Control": "no-store" } }
   );
 }

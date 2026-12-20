@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { dailyUsage, db, sqlite } from "@/db";
+import { dailyUsage, firstRow, getDb } from "@/db";
 import type { Modality, ProviderId } from "./types";
 
 export type DailyUnitType = "requests" | "neurons" | "seconds" | "tokens";
@@ -83,40 +83,41 @@ export function isAdminProviderConfigured(provider: ProviderId): boolean {
           process.env.CLOUDFLARE_ACCOUNT_ID?.trim()
       );
     case "hf-zerogpu":
-      // HF public Spaces can also operate anonymously or with HF_TOKEN,
-      // and video/image spaces are always eligible unless explicitly disabled.
       return true;
     case "pollinations":
       return true;
     case "fal":
     case "replicate":
     case "openai":
-      // BYOK-only extensions
       return false;
   }
 }
 
-export function getTodayProviderUsage(
+export async function getTodayProviderUsage(
   provider: ProviderId,
   modality: Modality,
   usageDate = getUtcDateString()
 ) {
+  const db = getDb();
   const id = makeDailyUsageId(usageDate, provider, modality);
   return (
-    db.select().from(dailyUsage).where(eq(dailyUsage.id, id)).get() ?? null
+    firstRow(
+      await db.select().from(dailyUsage).where(eq(dailyUsage.id, id)).limit(1)
+    ) ?? null
   );
 }
 
-export function isProviderDailyCapExhausted(
+export async function isProviderDailyCapExhausted(
   provider: ProviderId,
   modality: Modality,
   usageDate = getUtcDateString()
-): boolean {
+): Promise<boolean> {
   const capConfig = ADMIN_DAILY_CAPS[`${provider}:${modality}`];
   if (!capConfig) return false;
 
   if (provider === "hf-zerogpu") {
-    const rows = db
+    const db = getDb();
+    const rows = await db
       .select({ unitsUsed: dailyUsage.unitsUsed })
       .from(dailyUsage)
       .where(
@@ -124,13 +125,12 @@ export function isProviderDailyCapExhausted(
           eq(dailyUsage.usageDate, usageDate),
           eq(dailyUsage.provider, "hf-zerogpu")
         )
-      )
-      .all();
+      );
     const totalSeconds = rows.reduce((sum, r) => sum + r.unitsUsed, 0);
     return totalSeconds >= capConfig.cap;
   }
 
-  const row = getTodayProviderUsage(provider, modality, usageDate);
+  const row = await getTodayProviderUsage(provider, modality, usageDate);
   if (!row) return false;
 
   const consumed =
@@ -139,16 +139,17 @@ export function isProviderDailyCapExhausted(
 }
 
 /**
- * Records Admin Pool consumption in SQLite daily_usage.
+ * Records Admin Pool consumption in Postgres daily_usage.
  * Must NEVER be called for BYOK requests.
  */
-export function recordProviderUsage(params: {
+export async function recordProviderUsage(params: {
   provider: ProviderId;
   modality: Modality;
   unitsUsed: number;
   unitType: DailyUnitType;
   usageDate?: string;
-}): void {
+}): Promise<void> {
+  const db = getDb();
   const usageDate = params.usageDate ?? getUtcDateString();
   const id = makeDailyUsageId(usageDate, params.provider, params.modality);
   const now = Date.now();
@@ -157,74 +158,69 @@ export function recordProviderUsage(params: {
       ? params.unitsUsed
       : 0;
 
-  const upsert = sqlite.transaction(() => {
-    db.insert(dailyUsage)
-      .values({
-        id,
-        usageDate,
-        provider: params.provider,
-        modality: params.modality,
-        requestCount: 1,
-        unitsUsed: safeUnits,
-        unitType: params.unitType,
+  await db
+    .insert(dailyUsage)
+    .values({
+      id,
+      usageDate,
+      provider: params.provider,
+      modality: params.modality,
+      requestCount: 1,
+      unitsUsed: safeUnits,
+      unitType: params.unitType,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: dailyUsage.id,
+      set: {
+        requestCount: sql`${dailyUsage.requestCount} + 1`,
+        unitsUsed: sql`${dailyUsage.unitsUsed} + ${safeUnits}`,
+        lastErrorAt: null,
+        lastErrorCode: null,
         updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: dailyUsage.id,
-        set: {
-          requestCount: sql`${dailyUsage.requestCount} + 1`,
-          unitsUsed: sql`${dailyUsage.unitsUsed} + ${safeUnits}`,
-          lastErrorAt: null,
-          lastErrorCode: null,
-          updatedAt: now,
-        },
-      })
-      .run();
-  });
-  upsert();
+      },
+    });
 }
 
 /**
  * Records an Admin Pool provider failure/failover event in daily_usage.
  * Must NEVER be called for BYOK requests.
  */
-export function recordProviderError(params: {
+export async function recordProviderError(params: {
   provider: ProviderId;
   modality: Modality;
   errorCode: string;
   usageDate?: string;
-}): void {
+}): Promise<void> {
+  const db = getDb();
   const usageDate = params.usageDate ?? getUtcDateString();
   const id = makeDailyUsageId(usageDate, params.provider, params.modality);
   const capConfig = ADMIN_DAILY_CAPS[`${params.provider}:${params.modality}`];
   const unitType: DailyUnitType = capConfig?.unitType ?? "requests";
   const now = Date.now();
 
-  const upsert = sqlite.transaction(() => {
-    db.insert(dailyUsage)
-      .values({
-        id,
-        usageDate,
-        provider: params.provider,
-        modality: params.modality,
-        requestCount: 0,
-        unitsUsed: 0,
-        unitType,
+  await db
+    .insert(dailyUsage)
+    .values({
+      id,
+      usageDate,
+      provider: params.provider,
+      modality: params.modality,
+      requestCount: 0,
+      unitsUsed: 0,
+      unitType,
+      lastErrorAt: now,
+      lastErrorCode: params.errorCode,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: dailyUsage.id,
+      set: {
         lastErrorAt: now,
         lastErrorCode: params.errorCode,
         updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: dailyUsage.id,
-        set: {
-          lastErrorAt: now,
-          lastErrorCode: params.errorCode,
-          updatedAt: now,
-        },
-      })
-      .run();
-  });
-  upsert();
+      },
+    });
 }
 
 export type ModalityHealth = "ready" | "fallback" | "exhausted";
@@ -285,16 +281,18 @@ const RECENT_DEGRADED_ERROR_CODES = new Set([
   "DAILY_CAP",
 ]);
 
-export function getQuotaHudSnapshot(nowDate = new Date()): QuotaHudSnapshot {
+export async function getQuotaHudSnapshot(
+  nowDate = new Date()
+): Promise<QuotaHudSnapshot> {
+  const db = getDb();
   const usageDate = getUtcDateString(nowDate);
   const resetAt = getNextUtcMidnightIso(nowDate);
   const nowMs = nowDate.getTime();
 
-  const rows = db
+  const rows = await db
     .select()
     .from(dailyUsage)
-    .where(eq(dailyUsage.usageDate, usageDate))
-    .all();
+    .where(eq(dailyUsage.usageDate, usageDate));
 
   const rowMap = new Map(rows.map((r) => [`${r.provider}:${r.modality}`, r]));
   const hfTotalSeconds = rows
@@ -321,7 +319,10 @@ export function getQuotaHudSnapshot(nowDate = new Date()): QuotaHudSnapshot {
             ? (row?.requestCount ?? 0)
             : Math.round((row?.unitsUsed ?? 0) * 10) / 10;
 
-      const remaining = Math.max(0, Math.round((capConfig.cap - used) * 10) / 10);
+      const remaining = Math.max(
+        0,
+        Math.round((capConfig.cap - used) * 10) / 10
+      );
       const exhausted = !configured || remaining <= 0;
 
       return {
@@ -353,7 +354,7 @@ export function getQuotaHudSnapshot(nowDate = new Date()): QuotaHudSnapshot {
 
     const degradedAvailable = firstHealthy
       ? null
-      : providers.find((p) => p.configured && !p.exhausted) ?? null;
+      : (providers.find((p) => p.configured && !p.exhausted) ?? null);
 
     let status: ModalityHealth = "exhausted";
     let activeProvider: ProviderId | null = null;

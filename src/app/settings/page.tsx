@@ -42,11 +42,15 @@ export default async function SettingsPage({
   const initialTab = normalizeTabParam(rawTab, auth.isAdmin);
 
   const initialAdminData = auth.isAdmin
-    ? {
-        settings: getAdminSettings(),
-        storage: await getStorageStats(),
-        showcaseItems: getShowcaseThreads(),
-      }
+    ? await Promise.all([
+        getAdminSettings(),
+        getStorageStats(),
+        getShowcaseThreads(),
+      ]).then(([settings, storage, showcaseItems]) => ({
+        settings,
+        storage,
+        showcaseItems,
+      }))
     : null;
 
   return (

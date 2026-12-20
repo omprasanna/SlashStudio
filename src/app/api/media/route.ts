@@ -36,7 +36,7 @@ export async function GET(request: Request) {
       ? parsedPageSize
       : DEFAULT_GALLERY_PAGE_SIZE;
 
-  const result = queryGalleryMedia({
+  const result = await queryGalleryMedia({
     isAdmin: auth.isAdmin,
     type,
     filter,

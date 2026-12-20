@@ -8,7 +8,7 @@ import {
 export async function GET(request: Request) {
   const auth = await getRequestAuthContext(request);
   const snapshot = auth.isAdmin
-    ? getQuotaHudSnapshot()
+    ? await getQuotaHudSnapshot()
     : getPublicQuotaHudSnapshot();
 
   return NextResponse.json(
