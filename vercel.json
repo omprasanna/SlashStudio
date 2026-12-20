@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run db:seed && npm run build",
   "fluid": true,
   "functions": {
     "src/app/api/schedules/cleanup/route.ts": {
