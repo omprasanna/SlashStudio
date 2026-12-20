@@ -5,9 +5,11 @@ import {
   BYOK_HEADER_KEY,
   BYOK_HEADER_PROVIDER,
   BYOK_PROVIDERS,
+  BYOK_VAULT_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   type ByokProvider,
 } from "./constants";
+import { unsealByokVaultCookie } from "./byok-vault";
 import { verifySessionToken, type SessionPayload } from "./session";
 
 export type RuntimeAuthMode = "admin" | "byok" | "showcase";
@@ -116,6 +118,16 @@ function isByokProvider(value: string): value is ByokProvider {
   return (BYOK_PROVIDERS as readonly string[]).includes(value);
 }
 
+export function parseByokProviderHeader(
+  headerSource: Headers
+): ByokProvider | null {
+  const rawProvider = headerSource.get(BYOK_HEADER_PROVIDER)?.trim().toLowerCase();
+  if (!rawProvider || !isByokProvider(rawProvider)) {
+    return null;
+  }
+  return rawProvider;
+}
+
 export function parseByokHeaders(headerSource: Headers): ByokCredentials | null {
   const rawProvider = headerSource.get(BYOK_HEADER_PROVIDER)?.trim().toLowerCase();
   const rawKey = headerSource.get(BYOK_HEADER_KEY)?.trim();
@@ -132,6 +144,49 @@ export function parseByokHeaders(headerSource: Headers): ByokCredentials | null 
     provider: rawProvider,
     apiKey: rawKey,
     ...(rawAccountId ? { accountId: rawAccountId } : {}),
+  };
+}
+
+/**
+ * Resolves BYOK credentials from explicit request headers first (used for
+ * test-before-save and programmatic/CLI callers), falling back to the
+ * encrypted HttpOnly BYOK cookie vault ONLY when `x-byok-provider` is set so
+ * Admin Pool and Showcase requests are never silently hijacked by a cookie.
+ */
+export function resolveByokCredentials(
+  headerSource: Headers,
+  rawVaultCookie?: string | null
+): ByokCredentials | null {
+  const explicit = parseByokHeaders(headerSource);
+  if (explicit) {
+    return explicit;
+  }
+
+  const provider = parseByokProviderHeader(headerSource);
+  if (!provider || !rawVaultCookie) {
+    return null;
+  }
+
+  const vault = unsealByokVaultCookie(rawVaultCookie);
+  const entry = vault?.keys[provider];
+  if (!entry?.apiKey) {
+    return null;
+  }
+
+  if (provider === "cloudflare") {
+    if (!entry.accountId) {
+      return null;
+    }
+    return {
+      provider,
+      apiKey: entry.apiKey,
+      accountId: entry.accountId,
+    };
+  }
+
+  return {
+    provider,
+    apiKey: entry.apiKey,
   };
 }
 
@@ -166,16 +221,16 @@ export async function getRequestAuthContext(
   let byok: ByokCredentials | null = null;
 
   if (request) {
-    rawSessionToken = parseCookieHeader(
-      request.headers.get("cookie"),
-      SESSION_COOKIE_NAME
-    );
-    byok = parseByokHeaders(request.headers);
+    const cookieHeader = request.headers.get("cookie");
+    rawSessionToken = parseCookieHeader(cookieHeader, SESSION_COOKIE_NAME);
+    const rawVaultCookie = parseCookieHeader(cookieHeader, BYOK_VAULT_COOKIE_NAME);
+    byok = resolveByokCredentials(request.headers, rawVaultCookie);
   } else {
     const cookieStore = await cookies();
     rawSessionToken = cookieStore.get(SESSION_COOKIE_NAME)?.value ?? null;
+    const rawVaultCookie = cookieStore.get(BYOK_VAULT_COOKIE_NAME)?.value ?? null;
     const headerStore = await headers();
-    byok = parseByokHeaders(headerStore);
+    byok = resolveByokCredentials(headerStore, rawVaultCookie);
   }
 
   const session = verifySessionToken(rawSessionToken);

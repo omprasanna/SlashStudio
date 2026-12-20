@@ -3,23 +3,23 @@
 import * as React from "react";
 import {
   AlertCircle,
+  AlertTriangle,
+  Check,
   ChevronDown,
-  Eye,
-  EyeOff,
   Loader2,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import type { ByokProvider } from "@/lib/auth/constants";
+import { BYOK_HEADER_ACCOUNT_ID, type ByokProvider } from "@/lib/auth/constants";
 import {
   buildByokHeaders,
+  buildDraftByokHeaders,
   hasAnyByokKey as checkAnyByokKey,
-  hasAnyVaultInput,
+  hasProviderKey,
 } from "@/lib/byok";
 import {
   resolveEffectiveKeyMode,
   type ActiveKeyMode,
-  type ByokKeyVault,
   type PreferredImageProvider,
   type PreferredTextProvider,
   type PreferredVideoProvider,
@@ -29,15 +29,14 @@ import { cn } from "@/lib/utils";
 import { SegmentedControl, ToggleSwitch } from "./controls";
 
 interface TestStatus {
-  status: "testing" | "connected" | "error";
+  status: "testing" | "connected" | "error" | "saved";
   message: string;
   latencyMs?: number;
 }
 
 interface KeyRowConfig {
-  provider: ByokProvider;
+  provider: Exclude<ByokProvider, "cloudflare">;
   label: string;
-  vaultField: keyof ByokKeyVault;
   placeholder: string;
 }
 
@@ -45,25 +44,21 @@ const FREE_KEY_ROWS: KeyRowConfig[] = [
   {
     provider: "gemini",
     label: "Google AI Studio (Gemini)",
-    vaultField: "gemini",
     placeholder: "AIza...",
   },
   {
     provider: "groq",
     label: "Groq API",
-    vaultField: "groq",
     placeholder: "gsk_...",
   },
   {
     provider: "openrouter",
     label: "OpenRouter",
-    vaultField: "openrouter",
     placeholder: "sk-or-v1-...",
   },
   {
     provider: "hf",
     label: "Hugging Face Token",
-    vaultField: "hf",
     placeholder: "hf_...",
   },
 ];
@@ -72,19 +67,16 @@ const PAID_KEY_ROWS: KeyRowConfig[] = [
   {
     provider: "fal",
     label: "Fal.ai",
-    vaultField: "fal",
     placeholder: "fal_key_...",
   },
   {
     provider: "replicate",
     label: "Replicate",
-    vaultField: "replicate",
     placeholder: "r8_...",
   },
   {
     provider: "openai",
     label: "OpenAI",
-    vaultField: "openai",
     placeholder: "sk-proj-...",
   },
 ];
@@ -93,13 +85,26 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
   const {
     settings,
     vault,
+    vaultLoading,
     hasAnyByokKey,
     updateSettings,
-    updateVault,
+    saveProviderKey,
+    removeProviderKey,
+    setVaultPersistence,
     wipeAllKeys,
   } = useUserSettings();
 
-  const [revealed, setRevealed] = React.useState<Record<string, boolean>>({});
+  const [drafts, setDrafts] = React.useState<
+    Partial<Record<ByokProvider, string>>
+  >({});
+  const [cfAccountIdDraft, setCfAccountIdDraft] = React.useState("");
+  const [rememberDraft, setRememberDraft] = React.useState(false);
+  const [savingProvider, setSavingProvider] = React.useState<
+    Partial<Record<ByokProvider, boolean>>
+  >({});
+  const [updatingPersistence, setUpdatingPersistence] = React.useState(false);
+  const [wipingAll, setWipingAll] = React.useState(false);
+  const [vaultError, setVaultError] = React.useState<string | null>(null);
   const [testStatuses, setTestStatuses] = React.useState<
     Partial<Record<ByokProvider, TestStatus>>
   >({});
@@ -121,8 +126,8 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
     };
   }, []);
 
-  const anyVaultInput = hasAnyVaultInput(vault);
-  const isConfirmingWipe = confirmWipe && anyVaultInput;
+  const rememberKeys = hasAnyByokKey ? vault.persistent : rememberDraft;
+  const isConfirmingWipe = confirmWipe && hasAnyByokKey;
 
   const effectiveKeyMode: ActiveKeyMode = resolveEffectiveKeyMode(
     isAdmin,
@@ -131,9 +136,9 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
   );
 
   const savedPaidCount =
-    (vault.fal.trim() ? 1 : 0) +
-    (vault.replicate.trim() ? 1 : 0) +
-    (vault.openai.trim() ? 1 : 0);
+    (vault.providers.fal?.configured ? 1 : 0) +
+    (vault.providers.replicate?.configured ? 1 : 0) +
+    (vault.providers.openai?.configured ? 1 : 0);
 
   function cancelPendingTest(provider: ByokProvider) {
     requestSeqRef.current[provider] = (requestSeqRef.current[provider] ?? 0) + 1;
@@ -141,31 +146,225 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
     delete controllersRef.current[provider];
   }
 
-  function toggleReveal(key: string) {
-    setRevealed((prev) => ({ ...prev, [key]: !prev[key] }));
+  function clearStatus(provider: ByokProvider) {
+    setTestStatuses((prev) => {
+      if (!prev[provider]) return prev;
+      const next = { ...prev };
+      delete next[provider];
+      return next;
+    });
   }
 
-  async function handleTestKey(provider: ByokProvider) {
-    const headers = buildByokHeaders(provider, vault);
-    if (!headers["x-byok-key"]) {
-      cancelPendingTest(provider);
+  async function handlePersistenceToggle(nextPersistent: boolean) {
+    setVaultError(null);
+    setWipedFeedback(false);
+
+    if (!hasAnyByokKey) {
+      setRememberDraft(nextPersistent);
+      return;
+    }
+
+    setUpdatingPersistence(true);
+    const result = await setVaultPersistence(nextPersistent);
+    setUpdatingPersistence(false);
+
+    if (!result.ok) {
+      setVaultError(result.error ?? "Failed to update cookie lifetime.");
+      return;
+    }
+    setRememberDraft(nextPersistent);
+  }
+
+  async function handleSaveSingleKey(provider: Exclude<ByokProvider, "cloudflare">) {
+    const draft = drafts[provider]?.trim() ?? "";
+    if (!draft) {
+      setTestStatuses((prev) => ({
+        ...prev,
+        [provider]: { status: "error", message: "Enter an API key first." },
+      }));
+      return;
+    }
+
+    setVaultError(null);
+    setConfirmWipe(false);
+    setWipedFeedback(false);
+    setSavingProvider((prev) => ({ ...prev, [provider]: true }));
+
+    const result = await saveProviderKey(
+      provider,
+      { apiKey: draft },
+      { persistent: rememberKeys }
+    );
+
+    setSavingProvider((prev) => ({ ...prev, [provider]: false }));
+
+    if (!result.ok) {
       setTestStatuses((prev) => ({
         ...prev,
         [provider]: {
           status: "error",
-          message: "Enter an API key first.",
+          message: result.error ?? "Failed to save key.",
         },
       }));
       return;
     }
 
-    if (provider === "cloudflare" && !headers["x-byok-account-id"]) {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next[provider];
+      return next;
+    });
+    setTestStatuses((prev) => ({
+      ...prev,
+      [provider]: { status: "saved", message: "Saved to vault" },
+    }));
+
+    if (!isAdmin && !hasAnyByokKey && settings.activeKeyMode === "showcase") {
+      updateSettings({ activeKeyMode: "byok" });
+    }
+  }
+
+  async function handleSaveCloudflare() {
+    const tokenDraft = drafts.cloudflare?.trim() ?? "";
+    const accountIdDraft = cfAccountIdDraft.trim();
+    const isSaved = hasProviderKey("cloudflare", vault);
+
+    if (!tokenDraft && !accountIdDraft) {
+      setTestStatuses((prev) => ({
+        ...prev,
+        cloudflare: {
+          status: "error",
+          message: "Enter a Cloudflare API Token and Account ID.",
+        },
+      }));
+      return;
+    }
+
+    if (!isSaved && (!tokenDraft || !accountIdDraft)) {
+      setTestStatuses((prev) => ({
+        ...prev,
+        cloudflare: {
+          status: "error",
+          message: "Both Cloudflare API Token and Account ID are required.",
+        },
+      }));
+      return;
+    }
+
+    const entry: { apiKey?: string; accountId?: string } = {};
+    if (tokenDraft) entry.apiKey = tokenDraft;
+    if (accountIdDraft) entry.accountId = accountIdDraft;
+
+    setVaultError(null);
+    setConfirmWipe(false);
+    setWipedFeedback(false);
+    setSavingProvider((prev) => ({ ...prev, cloudflare: true }));
+
+    const result = await saveProviderKey("cloudflare", entry, {
+      persistent: rememberKeys,
+    });
+
+    setSavingProvider((prev) => ({ ...prev, cloudflare: false }));
+
+    if (!result.ok) {
+      setTestStatuses((prev) => ({
+        ...prev,
+        cloudflare: {
+          status: "error",
+          message: result.error ?? "Failed to save Cloudflare credentials.",
+        },
+      }));
+      return;
+    }
+
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next.cloudflare;
+      return next;
+    });
+    setCfAccountIdDraft("");
+    setTestStatuses((prev) => ({
+      ...prev,
+      cloudflare: { status: "saved", message: "Saved to vault" },
+    }));
+
+    if (!isAdmin && !hasAnyByokKey && settings.activeKeyMode === "showcase") {
+      updateSettings({ activeKeyMode: "byok" });
+    }
+  }
+
+  async function handleRemoveKey(provider: ByokProvider) {
+    cancelPendingTest(provider);
+    setVaultError(null);
+    setConfirmWipe(false);
+    setWipedFeedback(false);
+    setSavingProvider((prev) => ({ ...prev, [provider]: true }));
+
+    const result = await removeProviderKey(provider);
+
+    setSavingProvider((prev) => ({ ...prev, [provider]: false }));
+
+    if (!result.ok) {
+      setTestStatuses((prev) => ({
+        ...prev,
+        [provider]: {
+          status: "error",
+          message: result.error ?? "Failed to remove key.",
+        },
+      }));
+      return;
+    }
+
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next[provider];
+      return next;
+    });
+    if (provider === "cloudflare") {
+      setCfAccountIdDraft("");
+    }
+    if (result.vault && !checkAnyByokKey(result.vault)) {
+      setRememberDraft(false);
+    }
+    clearStatus(provider);
+  }
+
+  async function handleTestKey(provider: ByokProvider) {
+    const draftKey = drafts[provider]?.trim() ?? "";
+    const isSaved = hasProviderKey(provider, vault);
+
+    let headers: Record<string, string> = {};
+    if (draftKey) {
+      headers = buildDraftByokHeaders(
+        provider,
+        draftKey,
+        provider === "cloudflare" ? cfAccountIdDraft : undefined
+      );
+      if (provider === "cloudflare" && !headers[BYOK_HEADER_ACCOUNT_ID] && !isSaved) {
+        cancelPendingTest(provider);
+        setTestStatuses((prev) => ({
+          ...prev,
+          [provider]: {
+            status: "error",
+            message: "Enter your Cloudflare Account ID.",
+          },
+        }));
+        return;
+      }
+    } else if (isSaved) {
+      headers = buildByokHeaders(provider, vault);
+      const accountDraft =
+        provider === "cloudflare" ? cfAccountIdDraft.trim() : "";
+      if (accountDraft) {
+        headers = { ...headers, [BYOK_HEADER_ACCOUNT_ID]: accountDraft };
+      }
+    } else {
       cancelPendingTest(provider);
       setTestStatuses((prev) => ({
         ...prev,
         [provider]: {
           status: "error",
-          message: "Enter your Cloudflare Account ID.",
+          message: "Enter or save an API key first.",
         },
       }));
       return;
@@ -185,6 +384,7 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
       const response = await fetch("/api/providers/test-key", {
         method: "POST",
         headers,
+        credentials: "same-origin",
         signal: controller.signal,
       });
 
@@ -241,21 +441,54 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
     }
   }
 
-  function handleWipeKeys() {
-    if (!anyVaultInput && !isConfirmingWipe) return;
+  async function handleWipeKeys() {
+    if (!hasAnyByokKey && !isConfirmingWipe) return;
     if (!isConfirmingWipe) {
       setConfirmWipe(true);
       setWipedFeedback(false);
+      setVaultError(null);
       return;
     }
     for (const key of Object.keys(controllersRef.current) as ByokProvider[]) {
       cancelPendingTest(key);
     }
-    wipeAllKeys();
+
+    setWipingAll(true);
+    setVaultError(null);
+    const result = await wipeAllKeys();
+    setWipingAll(false);
+
+    if (!result.ok) {
+      setVaultError(result.error ?? "Failed to clear encrypted vault.");
+      return;
+    }
+
+    setDrafts({});
+    setCfAccountIdDraft("");
+    setRememberDraft(false);
     setTestStatuses({});
-    setRevealed({});
     setConfirmWipe(false);
     setWipedFeedback(true);
+  }
+
+  function renderSavedBadge(provider: ByokProvider) {
+    const status = vault.providers[provider];
+    if (!status?.configured) return null;
+
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-status-ready/10 px-2 py-0.5 font-mono text-[11px] text-status-ready">
+        <span
+          className="h-1.5 w-1.5 rounded-full bg-status-ready"
+          aria-hidden="true"
+        />
+        <span>{status.last4 ? `Saved ••••${status.last4}` : "Saved"}</span>
+        {provider === "cloudflare" && status.accountIdLast4 && (
+          <span className="text-muted-foreground">
+            Acct ••••{status.accountIdLast4}
+          </span>
+        )}
+      </span>
+    );
   }
 
   function renderStatusBadge(provider: ByokProvider) {
@@ -270,6 +503,18 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
             aria-hidden="true"
           />
           <span>Testing</span>
+        </span>
+      );
+    }
+
+    if (state.status === "saved") {
+      return (
+        <span
+          role="status"
+          className="inline-flex items-center gap-1 rounded-full border border-border bg-panel px-2 py-0.5 font-mono text-[11px] text-status-ready"
+        >
+          <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{state.message}</span>
         </span>
       );
     }
@@ -303,87 +548,100 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
     );
   }
 
-  function updateVaultField(patch: Partial<ByokKeyVault>) {
-    updateVault(patch);
-    if (!isAdmin && !hasAnyByokKey && settings.activeKeyMode === "showcase") {
-      const nextVault: ByokKeyVault = { ...vault, ...patch };
-      if (checkAnyByokKey(nextVault)) {
-        updateSettings({ activeKeyMode: "byok" });
-      }
-    }
-  }
-
   function renderSingleKeyRow(row: KeyRowConfig) {
-    const isShown = Boolean(revealed[row.provider]);
-    const value = vault[row.vaultField];
+    const draftValue = drafts[row.provider] ?? "";
+    const isSaved = hasProviderKey(row.provider, vault);
     const isTesting = testStatuses[row.provider]?.status === "testing";
+    const isSaving = Boolean(savingProvider[row.provider]);
+    const hasDraft = draftValue.trim().length > 0;
 
     return (
       <div
         key={row.provider}
-        className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center"
+        className="flex flex-col justify-between gap-3 p-4 lg:flex-row lg:items-center"
       >
-        <div className="flex min-w-[210px] flex-wrap items-center gap-2">
+        <div className="flex min-w-[220px] flex-wrap items-center gap-2">
           <label
             htmlFor={`byok-input-${row.provider}`}
             className="text-[14px] font-medium leading-[20px] text-foreground"
           >
             {row.label}
           </label>
+          {renderSavedBadge(row.provider)}
           {renderStatusBadge(row.provider)}
         </div>
 
-        <div className="flex max-w-md flex-1 items-center gap-2">
-          <div className="relative flex flex-1 items-center">
-            <input
-              id={`byok-input-${row.provider}`}
-              type={isShown ? "text" : "password"}
-              value={value}
-              onChange={(event) => {
-                cancelPendingTest(row.provider);
-                updateVaultField({ [row.vaultField]: event.target.value });
-                setConfirmWipe(false);
-                setWipedFeedback(false);
-                setTestStatuses((prev) => {
-                  const next = { ...prev };
-                  delete next[row.provider];
-                  return next;
-                });
-              }}
-              placeholder={row.placeholder}
-              autoComplete="off"
-              spellCheck={false}
-              autoCapitalize="none"
-              autoCorrect="off"
-              aria-label={`${row.label} API Key`}
-              className="w-full rounded-lg border border-border bg-panel py-2 pl-3 pr-9 font-mono text-[12px] leading-[16px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-            />
-            <button
-              type="button"
-              onClick={() => toggleReveal(row.provider)}
-              aria-pressed={isShown}
-              aria-label={isShown ? `Hide ${row.label} key` : `Show ${row.label} key`}
-              className="absolute right-2 rounded p-1 text-muted-foreground transition-colors duration-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            >
-              {isShown ? (
-                <EyeOff className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
-              ) : (
-                <Eye className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
-              )}
-            </button>
-          </div>
+        <div className="flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-nowrap">
+          <input
+            id={`byok-input-${row.provider}`}
+            type="password"
+            value={draftValue}
+            onChange={(event) => {
+              cancelPendingTest(row.provider);
+              setDrafts((prev) => ({
+                ...prev,
+                [row.provider]: event.target.value,
+              }));
+              setConfirmWipe(false);
+              setWipedFeedback(false);
+              clearStatus(row.provider);
+            }}
+            placeholder={isSaved ? "Enter new key to replace" : row.placeholder}
+            autoComplete="off"
+            spellCheck={false}
+            autoCapitalize="none"
+            autoCorrect="off"
+            aria-label={`${row.label} API Key`}
+            className="min-w-[180px] flex-1 rounded-lg border border-border bg-panel px-3 py-2 font-mono text-[12px] leading-[16px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+          />
+
           <button
             type="button"
-            disabled={isTesting}
-            onClick={() => handleTestKey(row.provider)}
+            disabled={vaultLoading || !vault.available || isSaving || !hasDraft}
+            onClick={() => void handleSaveSingleKey(row.provider)}
+            className="inline-flex shrink-0 items-center justify-center rounded-lg border border-primary/50 bg-accent px-3 py-2 text-[12px] font-medium leading-[16px] tracking-[0.1px] text-accent-foreground transition-colors duration-100 hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isSaving ? "Saving..." : isSaved ? "Replace" : "Save"}
+          </button>
+
+          <button
+            type="button"
+            disabled={isTesting || isSaving || (!hasDraft && !isSaved)}
+            onClick={() => void handleTestKey(row.provider)}
             className="inline-flex shrink-0 items-center justify-center rounded-lg border border-border bg-panel px-3 py-2 text-[12px] font-medium leading-[16px] tracking-[0.1px] text-foreground transition-colors duration-100 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isTesting ? "Testing..." : "Test Key"}
           </button>
+
+          {isSaved && (
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => void handleRemoveKey(row.provider)}
+              aria-label={`Remove ${row.label} key`}
+              className="inline-flex shrink-0 items-center justify-center rounded-lg border border-border bg-panel px-2.5 py-2 text-[12px] font-medium leading-[16px] text-muted-foreground transition-colors duration-100 hover:border-status-error/50 hover:bg-status-error/10 hover:text-status-error focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-error disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Remove
+            </button>
+          )}
         </div>
       </div>
     );
   }
+
+  const cfSaved = hasProviderKey("cloudflare", vault);
+  const cfTokenDraft = drafts.cloudflare ?? "";
+  const cfHasTokenDraft = cfTokenDraft.trim().length > 0;
+  const cfHasAccountDraft = cfAccountIdDraft.trim().length > 0;
+  const cfSaving = Boolean(savingProvider.cloudflare);
+  const cfTesting = testStatuses.cloudflare?.status === "testing";
+  const cfCanSave =
+    !vaultLoading &&
+    vault.available &&
+    !cfSaving &&
+    (cfSaved
+      ? cfHasTokenDraft || cfHasAccountDraft
+      : cfHasTokenDraft && cfHasAccountDraft);
 
   return (
     <div className="flex flex-col gap-6">
@@ -395,15 +653,48 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
           aria-hidden="true"
         />
         <p className="text-[13px] leading-[18px] text-muted-foreground">
-          <strong className="font-medium text-foreground">Browser-Only BYOK</strong>{" "}
-          — Keys are stored exclusively in your browser&apos;s{" "}
+          <strong className="font-medium text-foreground">
+            Encrypted <code className="font-mono text-[12px]">HttpOnly</code> Cookie Vault
+          </strong>{" "}
+          — Keys are sealed with AES-256-GCM inside an{" "}
+          <code className="font-mono text-[12px] text-foreground">HttpOnly</code>{" "}
+          browser cookie, hidden from client JavaScript, and never written to{" "}
           <code className="font-mono text-[12px] text-foreground">
             localStorage
           </code>
-          , sent per request over HTTPS headers, and never saved to the server
-          database or logs.
+          , SQLite, or server logs. Saved keys are write-only and cannot be revealed.
         </p>
       </div>
+
+      {/* Unconfigured Vault Warning Banner */}
+      {!vaultLoading && !vault.available && (
+        <div
+          role="alert"
+          className="flex items-start gap-3 rounded-lg border border-status-warning/50 bg-status-warning/10 p-3.5"
+        >
+          <AlertTriangle
+            className="mt-0.5 h-4 w-4 shrink-0 text-status-warning"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <p className="text-[13px] leading-[18px] text-foreground">
+            Encrypted BYOK vault is disabled on this server because neither{" "}
+            <code className="font-mono text-[12px]">BYOK_VAULT_SECRET</code> nor{" "}
+            <code className="font-mono text-[12px]">SESSION_SECRET</code> is set.
+            Configure one of them and restart the server to save keys.
+          </p>
+        </div>
+      )}
+
+      {vaultError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-status-error/40 bg-status-error/10 p-3 text-[13px] leading-[18px] text-status-error"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{vaultError}</span>
+        </div>
+      )}
 
       {/* Section 1: Active Key Mode */}
       <section className="flex flex-col gap-3">
@@ -437,100 +728,113 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
             Key Vault
           </h2>
           <p className="text-[13px] leading-[18px] text-muted-foreground">
-            Add free-tier or personal provider keys. Test connectivity before routing.
+            Add free-tier or personal provider keys. Saved keys stay masked inside your encrypted cookie vault.
           </p>
+        </div>
+
+        {/* Toggle Switch: Cookie Lifetime */}
+        <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-card p-3.5">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[14px] font-medium leading-[20px] text-foreground">
+              Remember keys for 30 days
+            </span>
+            <span className="text-[13px] leading-[18px] text-muted-foreground">
+              When off (default), keys are stored in a session-only cookie and cleared when you close your browser.
+            </span>
+          </div>
+          <ToggleSwitch
+            id="toggle-byok-remember"
+            checked={rememberKeys}
+            disabled={vaultLoading || !vault.available || updatingPersistence}
+            onCheckedChange={(checked) => void handlePersistenceToggle(checked)}
+            ariaLabel="Remember keys for 30 days"
+          />
         </div>
 
         <div className="divide-y divide-border rounded-lg border border-border bg-card">
           {FREE_KEY_ROWS.slice(0, 3).map(renderSingleKeyRow)}
 
           {/* Row 4: Cloudflare Workers AI (Dual Token + Account ID) */}
-          <div className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center">
-            <div className="flex min-w-[210px] flex-wrap items-center gap-2">
+          <div className="flex flex-col justify-between gap-3 p-4 lg:flex-row lg:items-center">
+            <div className="flex min-w-[220px] flex-wrap items-center gap-2">
               <label
                 htmlFor="byok-input-cloudflare"
                 className="text-[14px] font-medium leading-[20px] text-foreground"
               >
                 Cloudflare Workers AI
               </label>
+              {renderSavedBadge("cloudflare")}
               {renderStatusBadge("cloudflare")}
             </div>
 
-            <div className="flex max-w-md flex-1 flex-wrap items-center gap-2 sm:flex-nowrap">
-              <div className="relative flex min-w-[140px] flex-1 items-center">
-                <input
-                  id="byok-input-cloudflare"
-                  type={revealed.cloudflare ? "text" : "password"}
-                  value={vault.cloudflareToken}
-                  onChange={(event) => {
-                    cancelPendingTest("cloudflare");
-                    updateVaultField({ cloudflareToken: event.target.value });
-                    setConfirmWipe(false);
-                    setWipedFeedback(false);
-                    setTestStatuses((prev) => {
-                      const next = { ...prev };
-                      delete next.cloudflare;
-                      return next;
-                    });
-                  }}
-                  placeholder="API Token"
-                  autoComplete="off"
-                  spellCheck={false}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  aria-label="Cloudflare API Token"
-                  className="w-full rounded-lg border border-border bg-panel py-2 pl-3 pr-9 font-mono text-[12px] leading-[16px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleReveal("cloudflare")}
-                  aria-pressed={Boolean(revealed.cloudflare)}
-                  aria-label={
-                    revealed.cloudflare
-                      ? "Hide Cloudflare token"
-                      : "Show Cloudflare token"
-                  }
-                  className="absolute right-2 rounded p-1 text-muted-foreground transition-colors duration-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                >
-                  {revealed.cloudflare ? (
-                    <EyeOff className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
-                  ) : (
-                    <Eye className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
-                  )}
-                </button>
-              </div>
+            <div className="flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-nowrap">
               <input
-                type="text"
-                value={vault.cloudflareAccountId}
+                id="byok-input-cloudflare"
+                type="password"
+                value={cfTokenDraft}
                 onChange={(event) => {
                   cancelPendingTest("cloudflare");
-                  updateVaultField({ cloudflareAccountId: event.target.value });
+                  setDrafts((prev) => ({
+                    ...prev,
+                    cloudflare: event.target.value,
+                  }));
                   setConfirmWipe(false);
                   setWipedFeedback(false);
-                  setTestStatuses((prev) => {
-                    const next = { ...prev };
-                    delete next.cloudflare;
-                    return next;
-                  });
+                  clearStatus("cloudflare");
                 }}
-                placeholder="Account ID"
+                placeholder={cfSaved ? "New API Token" : "API Token"}
+                autoComplete="off"
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
+                aria-label="Cloudflare API Token"
+                className="min-w-[140px] flex-1 rounded-lg border border-border bg-panel px-3 py-2 font-mono text-[12px] leading-[16px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+              <input
+                type="password"
+                value={cfAccountIdDraft}
+                onChange={(event) => {
+                  cancelPendingTest("cloudflare");
+                  setCfAccountIdDraft(event.target.value);
+                  setConfirmWipe(false);
+                  setWipedFeedback(false);
+                  clearStatus("cloudflare");
+                }}
+                placeholder={cfSaved ? "New Account ID" : "Account ID"}
                 autoComplete="off"
                 spellCheck={false}
                 autoCapitalize="none"
                 autoCorrect="off"
                 aria-label="Cloudflare Account ID"
-                className="w-32 shrink-0 rounded-lg border border-border bg-panel px-3 py-2 font-mono text-[12px] leading-[16px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-36 shrink-0 rounded-lg border border-border bg-panel px-3 py-2 font-mono text-[12px] leading-[16px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
               />
               <button
                 type="button"
-                disabled={testStatuses.cloudflare?.status === "testing"}
-                onClick={() => handleTestKey("cloudflare")}
+                disabled={!cfCanSave}
+                onClick={() => void handleSaveCloudflare()}
+                className="inline-flex shrink-0 items-center justify-center rounded-lg border border-primary/50 bg-accent px-3 py-2 text-[12px] font-medium leading-[16px] tracking-[0.1px] text-accent-foreground transition-colors duration-100 hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {cfSaving ? "Saving..." : cfSaved ? "Replace" : "Save"}
+              </button>
+              <button
+                type="button"
+                disabled={cfTesting || cfSaving || (!cfHasTokenDraft && !cfSaved)}
+                onClick={() => void handleTestKey("cloudflare")}
                 className="inline-flex shrink-0 items-center justify-center rounded-lg border border-border bg-panel px-3 py-2 text-[12px] font-medium leading-[16px] tracking-[0.1px] text-foreground transition-colors duration-100 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {testStatuses.cloudflare?.status === "testing"
-                  ? "Testing..."
-                  : "Test Key"}
+                {cfTesting ? "Testing..." : "Test Key"}
               </button>
+              {cfSaved && (
+                <button
+                  type="button"
+                  disabled={cfSaving}
+                  onClick={() => void handleRemoveKey("cloudflare")}
+                  aria-label="Remove Cloudflare credentials"
+                  className="inline-flex shrink-0 items-center justify-center rounded-lg border border-border bg-panel px-2.5 py-2 text-[12px] font-medium leading-[16px] text-muted-foreground transition-colors duration-100 hover:border-status-error/50 hover:bg-status-error/10 hover:text-status-error focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-error disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Remove
+                </button>
+              )}
             </div>
           </div>
 
@@ -680,26 +984,27 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
       <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
         <span className="text-[13px] leading-[18px] text-muted-foreground">
           {wipedFeedback
-            ? "All local BYOK credentials removed from browser localStorage."
+            ? "All BYOK credentials cleared from the encrypted HttpOnly cookie vault."
             : isConfirmingWipe
-              ? "Click again to permanently clear all keys from browser localStorage."
-              : "Clear all browser-stored credentials from localStorage."}
+              ? "Click again to permanently clear all keys from your encrypted cookie vault."
+              : "Clear all saved credentials from your encrypted HttpOnly cookie vault."}
         </span>
 
         <div className="flex items-center gap-2">
           {isConfirmingWipe && (
             <button
               type="button"
+              disabled={wipingAll}
               onClick={() => setConfirmWipe(false)}
-              className="rounded-lg border border-border bg-panel px-3 py-2 text-[13px] font-medium leading-[18px] text-muted-foreground transition-colors duration-100 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              className="rounded-lg border border-border bg-panel px-3 py-2 text-[13px] font-medium leading-[18px] text-muted-foreground transition-colors duration-100 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50"
             >
               Cancel
             </button>
           )}
           <button
             type="button"
-            disabled={!anyVaultInput && !isConfirmingWipe}
-            onClick={handleWipeKeys}
+            disabled={wipingAll || (!hasAnyByokKey && !isConfirmingWipe)}
+            onClick={() => void handleWipeKeys()}
             className={cn(
               "inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-4 py-2 text-[13px] font-medium leading-[18px] transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-error disabled:cursor-not-allowed disabled:opacity-50",
               isConfirmingWipe
@@ -708,7 +1013,13 @@ export function TabProviders({ isAdmin }: { isAdmin: boolean }) {
             )}
           >
             <Trash2 className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
-            <span>{isConfirmingWipe ? "Confirm Wipe Keys" : "Wipe All Local Keys"}</span>
+            <span>
+              {wipingAll
+                ? "Wiping..."
+                : isConfirmingWipe
+                  ? "Confirm Wipe Keys"
+                  : "Wipe All Vault Keys"}
+            </span>
           </button>
         </div>
       </footer>

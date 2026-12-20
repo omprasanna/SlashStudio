@@ -3,7 +3,7 @@ import {
   type ByokProvider,
 } from "@/lib/auth/constants";
 import { buildByokHeaders, hasProviderKey } from "@/lib/byok";
-import type { ByokKeyVault, UserSettings } from "@/lib/settings/types";
+import type { ByokVaultStatus, UserSettings } from "@/lib/settings/types";
 
 export type RequestModality = "text" | "image" | "video" | "upload";
 
@@ -50,13 +50,13 @@ function isByokProviderForList(
 }
 
 /**
- * Resolves which BYOK provider from the browser vault should be sent in
- * `x-byok-*` headers for a given modality.
+ * Resolves which BYOK provider from the encrypted vault should be sent in
+ * `x-byok-provider` for a given modality.
  */
 export function selectByokProviderForModality(params: {
   modality: RequestModality;
   settings: UserSettings;
-  vault: ByokKeyVault;
+  vault: ByokVaultStatus;
   preferVision?: boolean;
 }): ByokProvider | null {
   const { modality, settings, vault, preferVision } = params;
@@ -112,7 +112,7 @@ export function buildModalityRequestHeaders(params: {
   useByok: boolean;
   modality: RequestModality;
   settings: UserSettings;
-  vault: ByokKeyVault;
+  vault: ByokVaultStatus;
   preferVision?: boolean;
   includeJsonContentType?: boolean;
 }): {

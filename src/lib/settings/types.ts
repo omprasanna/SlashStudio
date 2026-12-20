@@ -1,3 +1,5 @@
+import type { ByokProvider } from "@/lib/auth/constants";
+
 export type LayoutDensity = "comfortable" | "compact";
 export type SplitRatio = "50/50" | "65/35";
 export type ReducedMotionSetting = "system" | "on" | "off";
@@ -93,6 +95,38 @@ export interface ByokKeyVault {
   replicate: string;
   openai: string;
 }
+
+export interface ByokProviderKeyStatus {
+  configured: boolean;
+  last4: string | null;
+  accountIdLast4?: string | null;
+}
+
+export interface ByokVaultStatus {
+  available: boolean;
+  persistent: boolean;
+  providers: Record<ByokProvider, ByokProviderKeyStatus>;
+}
+
+const EMPTY_PROVIDER_STATUS: ByokProviderKeyStatus = {
+  configured: false,
+  last4: null,
+};
+
+export const EMPTY_BYOK_VAULT_STATUS: ByokVaultStatus = {
+  available: true,
+  persistent: false,
+  providers: {
+    gemini: { ...EMPTY_PROVIDER_STATUS },
+    groq: { ...EMPTY_PROVIDER_STATUS },
+    openrouter: { ...EMPTY_PROVIDER_STATUS },
+    cloudflare: { ...EMPTY_PROVIDER_STATUS, accountIdLast4: null },
+    hf: { ...EMPTY_PROVIDER_STATUS },
+    fal: { ...EMPTY_PROVIDER_STATUS },
+    replicate: { ...EMPTY_PROVIDER_STATUS },
+    openai: { ...EMPTY_PROVIDER_STATUS },
+  },
+};
 
 export const USER_SETTINGS_STORAGE_KEY = "slashstudio-settings";
 export const BYOK_VAULT_STORAGE_KEY = "slashstudio-byok-vault";

@@ -18,7 +18,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import type { ByokKeyVault, UserSettings } from "@/lib/settings/types";
+import type { ByokVaultStatus, UserSettings } from "@/lib/settings/types";
 import {
   formatElapsedSeconds,
   formatProviderName,
@@ -49,7 +49,7 @@ interface ChatPaneProps {
   hasAnyByokKey?: boolean;
   onSwitchToByok?: () => void;
   settings: UserSettings;
-  vault: ByokKeyVault;
+  vault: ByokVaultStatus;
   hud: QuotaHudResponse | null;
   onSelectModel: (patch: Partial<UserSettings>) => void;
   effectiveReducedMotion: boolean;

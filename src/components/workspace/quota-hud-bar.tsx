@@ -16,7 +16,7 @@ import type { ModalityHealth, ModalityHudSummary } from "@/lib/providers/quota";
 import {
   getKeyModeBadgeLabel,
   type ActiveKeyMode,
-  type ByokKeyVault,
+  type ByokVaultStatus,
   type UserSettings,
 } from "@/lib/settings/types";
 import {
@@ -34,7 +34,7 @@ interface QuotaHudBarProps {
   effectiveMode: ActiveKeyMode;
   hasAnyByokKey: boolean;
   settings: UserSettings;
-  vault: ByokKeyVault;
+  vault: ByokVaultStatus;
   leftSidebarOpen: boolean;
   onToggleLeftSidebar: () => void;
   rightPaneOpen: boolean;
@@ -92,7 +92,7 @@ function formatModalityPillLabel(
   summary: ModalityHudSummary | undefined,
   useByok: boolean,
   settings: UserSettings,
-  vault: ByokKeyVault
+  vault: ByokVaultStatus
 ): { text: string; status: ModalityHealth | "byok"; mono: boolean } {
   if (useByok) {
     const provider = selectByokProviderForModality({

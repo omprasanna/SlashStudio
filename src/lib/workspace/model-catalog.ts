@@ -2,7 +2,7 @@ import type { ByokProvider } from "@/lib/auth/constants";
 import { hasProviderKey } from "@/lib/byok";
 import type { Modality, ProviderId } from "@/lib/providers/types";
 import type {
-  ByokKeyVault,
+  ByokVaultStatus,
   PreferredImageProvider,
   PreferredTextProvider,
   PreferredVideoProvider,
@@ -631,7 +631,7 @@ export function isProviderAvailableInCurrentMode(params: {
   useByok: boolean;
   isAdmin: boolean;
   hud: QuotaHudResponse | null;
-  vault: ByokKeyVault;
+  vault: ByokVaultStatus;
   byokOnly?: boolean;
 }): { available: boolean; reason?: string } {
   const { provider, modality, useByok, isAdmin, hud, vault, byokOnly } = params;

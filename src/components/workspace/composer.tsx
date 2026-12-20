@@ -12,7 +12,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import type { ByokKeyVault, UserSettings } from "@/lib/settings/types";
+import type { ByokVaultStatus, UserSettings } from "@/lib/settings/types";
 import { formatProviderName } from "@/lib/workspace/byok-client";
 import type { ComposerModality } from "@/lib/workspace/model-catalog";
 import {
@@ -33,7 +33,7 @@ interface ComposerProps {
   onInputChange: (next: string) => void;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   settings: UserSettings;
-  vault: ByokKeyVault;
+  vault: ByokVaultStatus;
   hud: QuotaHudResponse | null;
   isAdmin: boolean;
   useByok: boolean;

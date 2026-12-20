@@ -57,6 +57,7 @@ export function collectEnvSecrets(): string[] {
     process.env.POLLINATIONS_API_KEY,
     process.env.ADMIN_PASSPHRASE,
     process.env.SESSION_SECRET,
+    process.env.BYOK_VAULT_SECRET,
   ];
   return keys.filter((k): k is string => Boolean(k && k.trim().length > 0));
 }

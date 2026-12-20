@@ -5,99 +5,62 @@ import {
   BYOK_PROVIDERS,
   type ByokProvider,
 } from "@/lib/auth/constants";
-import type { ByokKeyVault } from "@/lib/settings/types";
+import type { ByokKeyVault, ByokVaultStatus } from "@/lib/settings/types";
 
-export function getProviderKeyFromVault(
+export function hasProviderKey(
   provider: ByokProvider,
-  vault: ByokKeyVault
-): { apiKey: string; accountId?: string } | null {
-  switch (provider) {
-    case "gemini": {
-      const apiKey = vault.gemini.trim();
-      return apiKey ? { apiKey } : null;
-    }
-    case "groq": {
-      const apiKey = vault.groq.trim();
-      return apiKey ? { apiKey } : null;
-    }
-    case "openrouter": {
-      const apiKey = vault.openrouter.trim();
-      return apiKey ? { apiKey } : null;
-    }
-    case "cloudflare": {
-      const apiKey = vault.cloudflareToken.trim();
-      const accountId = vault.cloudflareAccountId.trim();
-      return apiKey ? { apiKey, ...(accountId ? { accountId } : {}) } : null;
-    }
-    case "hf": {
-      const apiKey = vault.hf.trim();
-      return apiKey ? { apiKey } : null;
-    }
-    case "fal": {
-      const apiKey = vault.fal.trim();
-      return apiKey ? { apiKey } : null;
-    }
-    case "replicate": {
-      const apiKey = vault.replicate.trim();
-      return apiKey ? { apiKey } : null;
-    }
-    case "openai": {
-      const apiKey = vault.openai.trim();
-      return apiKey ? { apiKey } : null;
-    }
-  }
+  vault: ByokVaultStatus
+): boolean {
+  return Boolean(vault.providers[provider]?.configured);
 }
 
+/**
+ * Returns only the provider selector header (`x-byok-provider`).
+ * Raw API keys live exclusively in the encrypted HttpOnly vault cookie and are
+ * resolved server-side from the cookie.
+ */
 export function buildByokHeaders(
   provider: ByokProvider,
-  vault: ByokKeyVault
+  vault: ByokVaultStatus
 ): Record<string, string> {
-  const creds = getProviderKeyFromVault(provider, vault);
-  if (!creds) return {};
+  if (!hasProviderKey(provider, vault)) return {};
+  return {
+    [BYOK_HEADER_PROVIDER]: provider,
+  };
+}
+
+/**
+ * Builds explicit `x-byok-*` headers strictly for one-off test-before-save
+ * verification of an unsaved draft key entered in Settings.
+ */
+export function buildDraftByokHeaders(
+  provider: ByokProvider,
+  apiKey: string,
+  accountId?: string
+): Record<string, string> {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) return {};
 
   const headers: Record<string, string> = {
     [BYOK_HEADER_PROVIDER]: provider,
-    [BYOK_HEADER_KEY]: creds.apiKey,
+    [BYOK_HEADER_KEY]: trimmedKey,
   };
 
-  if (creds.accountId) {
-    headers[BYOK_HEADER_ACCOUNT_ID] = creds.accountId;
+  if (provider === "cloudflare") {
+    const trimmedAccountId = accountId?.trim() ?? "";
+    if (trimmedAccountId) {
+      headers[BYOK_HEADER_ACCOUNT_ID] = trimmedAccountId;
+    }
   }
 
   return headers;
 }
 
-export function hasProviderKey(
-  provider: ByokProvider,
-  vault: ByokKeyVault
-): boolean {
-  const creds = getProviderKeyFromVault(provider, vault);
-  if (!creds) return false;
-  if (provider === "cloudflare") {
-    return Boolean(creds.apiKey && creds.accountId);
-  }
-  return Boolean(creds.apiKey);
-}
-
-export function hasAnyByokKey(vault: ByokKeyVault): boolean {
+export function hasAnyByokKey(vault: ByokVaultStatus): boolean {
   return countStoredByokKeys(vault) > 0;
 }
 
-export function hasAnyVaultInput(vault: ByokKeyVault): boolean {
-  return (
-    Boolean(vault.gemini.trim()) ||
-    Boolean(vault.groq.trim()) ||
-    Boolean(vault.openrouter.trim()) ||
-    Boolean(vault.cloudflareToken.trim()) ||
-    Boolean(vault.cloudflareAccountId.trim()) ||
-    Boolean(vault.hf.trim()) ||
-    Boolean(vault.fal.trim()) ||
-    Boolean(vault.replicate.trim()) ||
-    Boolean(vault.openai.trim())
-  );
-}
-
-export function countStoredByokKeys(vault: ByokKeyVault): number {
+export function countStoredByokKeys(vault: ByokVaultStatus): number {
   let count = 0;
   for (const provider of BYOK_PROVIDERS) {
     if (hasProviderKey(provider, vault)) {
@@ -105,4 +68,57 @@ export function countStoredByokKeys(vault: ByokKeyVault): number {
     }
   }
   return count;
+}
+
+const PRINTABLE_ASCII_REGEX = /^[\x20-\x7E]+$/;
+const CLOUDFLARE_ACCOUNT_ID_REGEX = /^[A-Za-z0-9_-]+$/;
+const MAX_LEGACY_BYOK_FIELD_LENGTH = 512;
+
+function isValidApiKey(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= MAX_LEGACY_BYOK_FIELD_LENGTH &&
+    PRINTABLE_ASCII_REGEX.test(value)
+  );
+}
+
+function isValidCloudflareAccountId(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= MAX_LEGACY_BYOK_FIELD_LENGTH &&
+    CLOUDFLARE_ACCOUNT_ID_REGEX.test(value)
+  );
+}
+
+export function extractLegacyByokMigrationPayload(
+  legacy: ByokKeyVault
+): Partial<Record<ByokProvider, { apiKey: string; accountId?: string }>> {
+  const payload: Partial<
+    Record<ByokProvider, { apiKey: string; accountId?: string }>
+  > = {};
+
+  const simpleFields: Array<[Exclude<ByokProvider, "cloudflare">, keyof ByokKeyVault]> = [
+    ["gemini", "gemini"],
+    ["groq", "groq"],
+    ["openrouter", "openrouter"],
+    ["hf", "hf"],
+    ["fal", "fal"],
+    ["replicate", "replicate"],
+    ["openai", "openai"],
+  ];
+
+  for (const [provider, field] of simpleFields) {
+    const apiKey = legacy[field].trim();
+    if (isValidApiKey(apiKey)) {
+      payload[provider] = { apiKey };
+    }
+  }
+
+  const cfToken = legacy.cloudflareToken.trim();
+  const cfAccountId = legacy.cloudflareAccountId.trim();
+  if (isValidApiKey(cfToken) && isValidCloudflareAccountId(cfAccountId)) {
+    payload.cloudflare = { apiKey: cfToken, accountId: cfAccountId };
+  }
+
+  return payload;
 }

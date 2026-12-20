@@ -1,17 +1,44 @@
 import { NextResponse } from "next/server";
-import { apiErrorResponse, getClientIp, parseByokHeaders } from "@/lib/auth";
+import {
+  BYOK_HEADER_ACCOUNT_ID,
+  BYOK_VAULT_COOKIE_NAME,
+  apiErrorResponse,
+  getClientIp,
+  parseCookieHeader,
+  resolveByokCredentials,
+  unsealByokVaultCookie,
+} from "@/lib/auth";
 import {
   consumeByokVerificationRateLimit,
   testByokCredentials,
 } from "@/lib/providers/test-key";
 
 export async function POST(request: Request) {
-  const credentials = parseByokHeaders(request.headers);
+  const rawVaultCookie = parseCookieHeader(
+    request.headers.get("cookie"),
+    BYOK_VAULT_COOKIE_NAME
+  );
+  let credentials = resolveByokCredentials(request.headers, rawVaultCookie);
+
+  if (credentials?.provider === "cloudflare") {
+    const explicitAccountId = request.headers
+      .get(BYOK_HEADER_ACCOUNT_ID)
+      ?.trim();
+    if (explicitAccountId) {
+      credentials = { ...credentials, accountId: explicitAccountId };
+    } else if (!credentials.accountId && rawVaultCookie) {
+      const savedAccountId =
+        unsealByokVaultCookie(rawVaultCookie)?.keys.cloudflare?.accountId;
+      if (savedAccountId) {
+        credentials = { ...credentials, accountId: savedAccountId };
+      }
+    }
+  }
 
   if (!credentials) {
     return apiErrorResponse(
       "VALIDATION_ERROR",
-      "Missing or unsupported x-byok-provider / x-byok-key headers.",
+      "Missing API key or saved vault entry for the requested x-byok-provider.",
       400
     );
   }

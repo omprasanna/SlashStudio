@@ -12,7 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { sanitizeHfSpaceId, sanitizeModelId } from "@/lib/providers/types";
-import type { ByokKeyVault, UserSettings } from "@/lib/settings/types";
+import type { ByokVaultStatus, UserSettings } from "@/lib/settings/types";
 import {
   buildSettingsPatchForModelSelection,
   getComposerModalityTitle,
@@ -28,7 +28,7 @@ import type { QuotaHudResponse } from "./types";
 interface ModelPickerProps {
   modality: ComposerModality;
   settings: UserSettings;
-  vault: ByokKeyVault;
+  vault: ByokVaultStatus;
   hud: QuotaHudResponse | null;
   isAdmin: boolean;
   useByok: boolean;
