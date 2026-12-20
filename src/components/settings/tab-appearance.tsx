@@ -133,13 +133,17 @@ export function TabAppearance() {
                 Default Split Ratio
               </span>
               <span className="text-[13px] leading-[18px] text-muted-foreground">
-                Chat stream vs. right media pane width balance.
+                {settings.rightPaneWidthPx !== null
+                  ? `Custom width active (${settings.rightPaneWidthPx}px). Drag the workspace divider or select a preset to reset.`
+                  : "Chat stream vs. right media pane width balance (or drag the divider on desktop)."}
               </span>
             </div>
             <SegmentedControl<SplitRatio>
               ariaLabel="Default Split Ratio"
               value={settings.splitRatio}
-              onChange={(splitRatio) => updateSettings({ splitRatio })}
+              onChange={(splitRatio) =>
+                updateSettings({ splitRatio, rightPaneWidthPx: null })
+              }
               mono
               options={[
                 { value: "50/50", label: "50 / 50" },

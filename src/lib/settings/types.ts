@@ -31,11 +31,32 @@ export type PreferredImageProvider =
   | "openai";
 export type PreferredVideoProvider = "auto" | "hf" | "fal" | "replicate";
 
+export const MIN_RIGHT_PANE_PX = 280;
+export const MIN_CHAT_PANE_PX = 380;
+export const MAX_RIGHT_PANE_RATIO = 0.72;
+export const MAX_STORED_RIGHT_PANE_PX = 1400;
+
+export function clampRightPaneWidth(
+  desiredPx: number,
+  containerWidthPx: number
+): number {
+  const maxPx = Math.max(
+    MIN_RIGHT_PANE_PX,
+    Math.min(
+      MAX_STORED_RIGHT_PANE_PX,
+      Math.round(containerWidthPx * MAX_RIGHT_PANE_RATIO),
+      Math.round(containerWidthPx - MIN_CHAT_PANE_PX)
+    )
+  );
+  return Math.min(maxPx, Math.max(MIN_RIGHT_PANE_PX, Math.round(desiredPx)));
+}
+
 export interface UserSettings {
   // Tab 1: Appearance & Accessibility
   layoutDensity: LayoutDensity;
   autoOpenSplitPanel: boolean;
   splitRatio: SplitRatio;
+  rightPaneWidthPx: number | null;
   reducedMotion: ReducedMotionSetting;
   fontScale: FontScale;
   sendKeybinding: SendKeybinding;
@@ -80,6 +101,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   layoutDensity: "comfortable",
   autoOpenSplitPanel: true,
   splitRatio: "50/50",
+  rightPaneWidthPx: null,
   reducedMotion: "system",
   fontScale: 15,
   sendKeybinding: "enter",
@@ -154,6 +176,14 @@ export function parseUserSettings(raw: string | null): UserSettings {
         ["50/50", "65/35"],
         DEFAULT_USER_SETTINGS.splitRatio
       ),
+      rightPaneWidthPx:
+        typeof parsed.rightPaneWidthPx === "number" &&
+        Number.isFinite(parsed.rightPaneWidthPx)
+          ? Math.min(
+              MAX_STORED_RIGHT_PANE_PX,
+              Math.max(MIN_RIGHT_PANE_PX, Math.round(parsed.rightPaneWidthPx))
+            )
+          : null,
       reducedMotion: oneOf(
         parsed.reducedMotion,
         ["system", "on", "off"],

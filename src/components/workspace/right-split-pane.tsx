@@ -18,7 +18,14 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import type { UserSettings } from "@/lib/settings/types";
+import {
+  clampRightPaneWidth,
+  MAX_RIGHT_PANE_RATIO,
+  MAX_STORED_RIGHT_PANE_PX,
+  MIN_CHAT_PANE_PX,
+  MIN_RIGHT_PANE_PX,
+  type UserSettings,
+} from "@/lib/settings/types";
 import {
   formatElapsedSeconds,
   formatExpiryCountdown,
@@ -51,6 +58,7 @@ interface RightSplitPaneProps {
   onCancelJob: (jobId: string) => Promise<void>;
   onRetryJob: (jobId: string) => Promise<void>;
   onJumpToJob: (job: WorkspaceJob) => void;
+  onWidthChange?: (widthPx: number | null) => void;
 }
 
 function getAspectLabel(asset: WorkspaceMediaAsset): string {
@@ -494,13 +502,71 @@ export function RightSplitPane({
   onCancelJob,
   onRetryJob,
   onJumpToJob,
+  onWidthChange,
 }: RightSplitPaneProps) {
   const [dockExpanded, setDockExpanded] = React.useState(true);
+  const desktopWrapperRef = React.useRef<HTMLDivElement | null>(null);
+  const dragStateRef = React.useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+    containerWidth: number;
+    moved: boolean;
+    lastWidth: number | null;
+  } | null>(null);
+  const [dragWidthPx, setDragWidthPx] = React.useState<number | null>(null);
+  const [isDragging, setIsDragging] = React.useState(false);
+  const [measuredBounds, setMeasuredBounds] = React.useState<{
+    current: number;
+    max: number;
+  }>({ current: 440, max: 680 });
+
   const tabIdPrefix = React.useId();
+  const panelAsideId = `${tabIdPrefix}-aside`;
   const galleryTabId = `${tabIdPrefix}-tab-gallery`;
   const galleryPanelId = `${tabIdPrefix}-panel-gallery`;
   const queueTabId = `${tabIdPrefix}-tab-queue`;
   const queuePanelId = `${tabIdPrefix}-panel-queue`;
+
+  const syncMeasuredBounds = React.useCallback(() => {
+    const wrapperEl = desktopWrapperRef.current;
+    const parentEl = wrapperEl?.parentElement;
+    if (!wrapperEl || !parentEl) return null;
+    const wrapperWidth = wrapperEl.getBoundingClientRect().width;
+    const containerWidth = parentEl.getBoundingClientRect().width;
+    if (wrapperWidth <= 0 || containerWidth <= 0) return null;
+    const maxWidth = clampRightPaneWidth(containerWidth, containerWidth);
+    const current = Math.round(wrapperWidth);
+    setMeasuredBounds((prev) =>
+      prev.current === current && prev.max === maxWidth
+        ? prev
+        : { current, max: maxWidth }
+    );
+    return { wrapperWidth, containerWidth, maxWidth };
+  }, []);
+
+  const showDesktopPane = desktopOpen && !mobileOpen;
+  const effectiveDragging = showDesktopPane && isDragging;
+
+  React.useEffect(() => {
+    if (showDesktopPane) return;
+    dragStateRef.current = null;
+    const raf = window.requestAnimationFrame(() => {
+      setIsDragging(false);
+      setDragWidthPx(null);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [showDesktopPane]);
+
+  React.useEffect(() => {
+    if (!effectiveDragging) return;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    return () => {
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+    };
+  }, [effectiveDragging]);
 
   React.useEffect(() => {
     if (!mobileOpen) return;
@@ -511,17 +577,145 @@ export function RightSplitPane({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mobileOpen, onCloseMobile]);
 
+  const handleResizePointerDown = (
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const metrics = syncMeasuredBounds();
+    if (!metrics) return;
+
+    e.preventDefault();
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startWidth: metrics.wrapperWidth,
+      containerWidth: metrics.containerWidth,
+      moved: false,
+      lastWidth: null,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable in the current browser context.
+    }
+    setIsDragging(true);
+  };
+
+  const handleResizePointerMove = (
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    const state = dragStateRef.current;
+    if (!state || state.pointerId !== e.pointerId) return;
+    const deltaX = state.startX - e.clientX;
+    if (Math.abs(deltaX) >= 2) {
+      state.moved = true;
+    }
+    const next = clampRightPaneWidth(
+      state.startWidth + deltaX,
+      state.containerWidth
+    );
+    state.lastWidth = next;
+    setDragWidthPx(next);
+  };
+
+  const finishResizeDrag = (
+    e: React.PointerEvent<HTMLDivElement>,
+    commit: boolean
+  ) => {
+    const state = dragStateRef.current;
+    if (!state || state.pointerId !== e.pointerId) return;
+
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore if pointer capture was already released by the browser.
+    }
+    dragStateRef.current = null;
+    setIsDragging(false);
+
+    if (commit && state.moved && state.lastWidth !== null) {
+      onWidthChange?.(state.lastWidth);
+    }
+    setDragWidthPx(null);
+  };
+
+  const handleResizeDoubleClick = () => {
+    setDragWidthPx(null);
+    onWidthChange?.(null);
+  };
+
+  const handleResizeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Enter" || e.key === "0") {
+      e.preventDefault();
+      setDragWidthPx(null);
+      onWidthChange?.(null);
+      return;
+    }
+
+    const handled =
+      e.key === "ArrowLeft" ||
+      e.key === "ArrowRight" ||
+      e.key === "Home" ||
+      e.key === "End";
+    if (!handled) return;
+
+    e.preventDefault();
+    const metrics = syncMeasuredBounds();
+    if (!metrics) return;
+
+    const step = e.shiftKey ? 64 : 24;
+    let next: number;
+    if (e.key === "ArrowLeft") {
+      next = clampRightPaneWidth(
+        metrics.wrapperWidth + step,
+        metrics.containerWidth
+      );
+    } else if (e.key === "ArrowRight") {
+      next = clampRightPaneWidth(
+        metrics.wrapperWidth - step,
+        metrics.containerWidth
+      );
+    } else if (e.key === "Home") {
+      next = MIN_RIGHT_PANE_PX;
+    } else {
+      next = metrics.maxWidth;
+    }
+
+    setMeasuredBounds({ current: next, max: metrics.maxWidth });
+    onWidthChange?.(next);
+  };
+
   if (!desktopOpen && !mobileOpen) return null;
 
   const compact = settings.layoutDensity === "compact";
-  // Respect Tab 1 Split Ratio setting (50/50 vs 65/35) on the outer flex item
-  const desktopWidthClass =
+  const activeDragWidthPx = effectiveDragging ? dragWidthPx : null;
+  const activeWidthPx = activeDragWidthPx ?? settings.rightPaneWidthPx;
+  const ariaValueNow = Math.max(
+    MIN_RIGHT_PANE_PX,
+    activeWidthPx ?? measuredBounds.current
+  );
+  const ariaValueMax = Math.max(measuredBounds.max, ariaValueNow);
+
+  // Respect Tab 1 Split Ratio setting (50/50 vs 65/35) inside the dedicated Chat+Right container
+  const desktopPresetWidthClass =
     settings.splitRatio === "50/50"
-      ? "lg:w-[44%] xl:w-[46%] lg:min-w-[340px] lg:max-w-[680px]"
-      : "lg:w-[35%] lg:min-w-[320px] lg:max-w-[440px]";
+      ? "lg:w-1/2 lg:min-w-[320px] lg:max-w-[720px]"
+      : "lg:w-[35%] lg:min-w-[300px] lg:max-w-[460px]";
+
+  const desktopWrapperStyle: React.CSSProperties | undefined =
+    activeWidthPx !== null
+      ? {
+          width: `${activeWidthPx}px`,
+          minWidth: `${MIN_RIGHT_PANE_PX}px`,
+          maxWidth: `max(${MIN_RIGHT_PANE_PX}px, min(${MAX_STORED_RIGHT_PANE_PX}px, ${MAX_RIGHT_PANE_RATIO * 100}%, calc(100% - ${MIN_CHAT_PANE_PX}px)))`,
+        }
+      : undefined;
 
   const panelBody = (
     <aside
+      id={panelAsideId}
       aria-label={isShowcase ? "Showcase Gallery" : "Live gallery and job queue"}
       className="flex h-full w-full flex-col justify-between border-l border-border bg-panel"
     >
@@ -613,7 +807,7 @@ export function RightSplitPane({
             id={galleryPanelId}
             role={isShowcase ? undefined : "tabpanel"}
             aria-labelledby={isShowcase ? undefined : galleryTabId}
-            className={`flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto ${
+            className={`@container flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain ${
               compact ? "p-2.5" : "p-3"
             }`}
           >
@@ -648,7 +842,7 @@ export function RightSplitPane({
             )}
 
             {galleryLoading ? (
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 @[310px]:grid-cols-2 @[540px]:grid-cols-3 @[740px]:grid-cols-4">
                 {[0, 1, 2, 3].map((idx) => (
                   <div
                     key={idx}
@@ -678,7 +872,7 @@ export function RightSplitPane({
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 @[310px]:grid-cols-2 @[540px]:grid-cols-3 @[740px]:grid-cols-4">
                 {galleryAssets.map((asset) => (
                   <GalleryTile
                     key={asset.id}
@@ -703,7 +897,7 @@ export function RightSplitPane({
             id={queuePanelId}
             role="tabpanel"
             aria-labelledby={queueTabId}
-            className={`flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto ${
+            className={`flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain ${
               compact ? "p-2.5" : "p-3"
             }`}
           >
@@ -888,8 +1082,69 @@ export function RightSplitPane({
   return (
     <>
       {/* Desktop right pane (avoid duplicate DOM/video requests while mobile drawer is active) */}
-      {desktopOpen && !mobileOpen && (
-        <div className={`hidden h-full shrink-0 lg:flex ${desktopWidthClass}`}>
+      {showDesktopPane && (
+        <div
+          ref={desktopWrapperRef}
+          style={desktopWrapperStyle}
+          className={`relative hidden h-full shrink-0 lg:flex ${
+            activeWidthPx === null ? desktopPresetWidthClass : ""
+          }`}
+        >
+          {/* Draggable & keyboard-accessible vertical split handle */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={
+              isShowcase
+                ? "Resize showcase gallery panel"
+                : "Resize live gallery and job queue panel"
+            }
+            aria-controls={panelAsideId}
+            aria-valuemin={MIN_RIGHT_PANE_PX}
+            aria-valuemax={ariaValueMax}
+            aria-valuenow={ariaValueNow}
+            aria-valuetext={
+              activeWidthPx !== null
+                ? `${activeWidthPx} pixels`
+                : `Default ${settings.splitRatio} split`
+            }
+            tabIndex={0}
+            title="Drag left or right to resize • Double-click to reset"
+            onPointerDown={handleResizePointerDown}
+            onPointerMove={handleResizePointerMove}
+            onPointerUp={(e) => finishResizeDrag(e, true)}
+            onPointerCancel={(e) => finishResizeDrag(e, false)}
+            onLostPointerCapture={(e) => finishResizeDrag(e, false)}
+            onDoubleClick={handleResizeDoubleClick}
+            onFocus={syncMeasuredBounds}
+            onKeyDown={handleResizeKeyDown}
+            className="group absolute inset-y-0 -left-1.5 z-20 flex w-3 cursor-col-resize touch-pan-y select-none items-center justify-center focus-visible:outline-none"
+          >
+            <span
+              aria-hidden="true"
+              className={`h-full w-[2px] transition-colors ${
+                effectiveDragging
+                  ? "bg-primary"
+                  : "bg-transparent group-hover:bg-primary group-focus-visible:bg-primary"
+              }`}
+            />
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none absolute h-8 w-1 rounded-full transition-colors ${
+                effectiveDragging
+                  ? "bg-primary"
+                  : "bg-border group-hover:bg-primary group-focus-visible:bg-primary group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-primary"
+              }`}
+            />
+            {effectiveDragging && activeDragWidthPx !== null && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-0.5 right-4 mt-14 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-foreground shadow-sm tabular-nums"
+              >
+                {activeDragWidthPx}px
+              </span>
+            )}
+          </div>
           {panelBody}
         </div>
       )}

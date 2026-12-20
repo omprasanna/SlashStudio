@@ -2467,8 +2467,10 @@ export function WorkspaceShell({
           onSignOut={initialIsAdmin && !isShowcaseView ? handleSignOut : undefined}
         />
 
-        {/* 3. Center Chat Pane + Composer (or Locked Showcase CTA Bar) */}
-        <ChatPane
+        {/* Dedicated Chat + Right Split Pane Container (so 100% excludes left sidebar) */}
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          {/* 3. Center Chat Pane + Composer (or Locked Showcase CTA Bar) */}
+          <ChatPane
           activeThreadId={displayedActiveThreadId}
           hasPendingJumpTarget={!isShowcaseView && Boolean(pendingJumpTarget)}
           messages={displayedMessages}
@@ -2555,8 +2557,12 @@ export function WorkspaceShell({
           onOpenLightbox={setLightboxAsset}
           onCancelJob={handleCancelJob}
           onRetryJob={handleRetryJob}
-          onJumpToJob={handleJumpToJob}
-        />
+            onJumpToJob={handleJumpToJob}
+            onWidthChange={(rightPaneWidthPx) =>
+              updateSettings({ rightPaneWidthPx })
+            }
+          />
+        </div>
       </div>
 
       {/* Native <dialog> Lightbox Modal */}
