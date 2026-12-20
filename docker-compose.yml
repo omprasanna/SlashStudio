@@ -1,6 +1,6 @@
 services:
   app:
-    image: ${SLASHSTUDIO_IMAGE:-omprasanna/slashstudio:latest}
+    image: ${SLASHSTUDIO_IMAGE:-omprasannasahoo181/slashstudio:latest}
     build:
       context: .
       dockerfile: Dockerfile

@@ -51,7 +51,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: omprasanna/slashstudio
+          images: omprasannasahoo181/slashstudio
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,prefix=sha-
@@ -81,5 +81,5 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: omprasanna/slashstudio
+          repository: omprasannasahoo181/slashstudio
           short-description: "Self-hosted, zero-credit-card multimodal AI workspace (chat, image, video) backed by SQLite"

@@ -124,7 +124,7 @@ For **Docker Compose deployment**:
 
 ## Quick Start with Docker Hub
 
-Run SlashStudio in a single container from Docker Hub (`omprasanna/slashstudio`, multi-arch `linux/amd64` + `linux/arm64`). SQLite and media directories initialize automatically on first boot, and visitors can use **Browser BYOK** right away even if no Admin provider keys are set.
+Run SlashStudio in a single container from Docker Hub (`omprasannasahoo181/slashstudio`, multi-arch `linux/amd64` + `linux/arm64`). SQLite and media directories initialize automatically on first boot, and visitors can use **Browser BYOK** right away even if no Admin provider keys are set.
 
 **macOS / Linux (Bash):**
 
@@ -138,7 +138,7 @@ docker run -d \
   -v slashstudio_data:/app/data \
   -e ADMIN_PASSPHRASE="change-me-to-a-strong-passphrase" \
   -e SESSION_SECRET="$SESSION_SECRET" \
-  omprasanna/slashstudio:latest
+  omprasannasahoo181/slashstudio:latest
 ```
 
 **Windows (PowerShell):**
@@ -153,7 +153,7 @@ docker run -d `
   -v slashstudio_data:/app/data `
   -e ADMIN_PASSPHRASE="change-me-to-a-strong-passphrase" `
   -e SESSION_SECRET="$SessionSecret" `
-  omprasanna/slashstudio:latest
+  omprasannasahoo181/slashstudio:latest
 ```
 
 Then open `http://localhost:3000`. To enable Admin Pool generations, pass your provider keys (such as `-e GEMINI_API_KEY=...`, `-e GROQ_API_KEY=...`, `-e CLOUDFLARE_API_TOKEN=...`, `-e CLOUDFLARE_ACCOUNT_ID=...`, or `-e HF_TOKEN=...`).
@@ -164,7 +164,7 @@ Then open `http://localhost:3000`. To enable Admin Pool generations, pass your p
 
 ## Deploy with Docker Compose (App + Caddy)
 
-SlashStudio includes a two-service stack: `app` (pulls `omprasanna/slashstudio:latest` from Docker Hub by default, Node 22 Alpine with `ffmpeg`) and `caddy` (Caddy 2 Alpine reverse proxy with automatic HTTPS, zero-buffering SSE via `flush_interval -1`, and a 15 MB upload limit for `/animate` images).
+SlashStudio includes a two-service stack: `app` (pulls `omprasannasahoo181/slashstudio:latest` from Docker Hub by default, Node 22 Alpine with `ffmpeg`) and `caddy` (Caddy 2 Alpine reverse proxy with automatic HTTPS, zero-buffering SSE via `flush_interval -1`, and a 15 MB upload limit for `/animate` images).
 
 1. **Copy the Docker environment template**
 
@@ -176,7 +176,7 @@ SlashStudio includes a two-service stack: `app` (pulls `omprasanna/slashstudio:l
 
    Set `SITE_ADDRESS` (use `localhost` for local testing or your domain for automatic Let's Encrypt HTTPS), `ADMIN_PASSPHRASE`, `SESSION_SECRET`, and your provider API keys. Keep `TRUSTED_PROXY_HOPS=1` so Caddy's overwritten forwarding headers are used for rate limiting.
 
-   Optionally pin a specific Docker Hub tag by setting `SLASHSTUDIO_IMAGE=omprasanna/slashstudio:1.0.0` in `.env`.
+   Optionally pin a specific Docker Hub tag by setting `SLASHSTUDIO_IMAGE=omprasannasahoo181/slashstudio:1.0.0` in `.env`.
 
 3. **Prepare writable data directory (Linux hosts)**
 
@@ -205,13 +205,13 @@ SlashStudio includes a two-service stack: `app` (pulls `omprasanna/slashstudio:l
 
 ### Publishing to Docker Hub (Maintainers)
 
-`.github/workflows/docker-publish.yml` automatically builds and publishes multi-arch (`linux/amd64`, `linux/arm64`) images to `omprasanna/slashstudio` on every push to `main` (`latest` and `sha-<short>`) and on version tags matching `v*.*.*` (`1.2.3` and `1.2`). Pull requests targeting `main` run a `linux/amd64` build check without pushing.
+`.github/workflows/docker-publish.yml` automatically builds and publishes multi-arch (`linux/amd64`, `linux/arm64`) images to `omprasannasahoo181/slashstudio` on every push to `main` (`latest` and `sha-<short>`) and on version tags matching `v*.*.*` (`1.2.3` and `1.2`). Pull requests targeting `main` run a `linux/amd64` build check without pushing.
 
 To enable publishing in your fork or repository, add these two secrets under **GitHub → Settings → Secrets and variables → Actions**:
 
 | Secret | Value |
 | :--- | :--- |
-| `DOCKERHUB_USERNAME` | Your Docker Hub username (`omprasanna`) |
+| `DOCKERHUB_USERNAME` | Your Docker Hub username (`omprasannasahoo181`) |
 | `DOCKERHUB_TOKEN` | A Docker Hub Personal Access Token with **Read & Write** scope |
 
 You can also trigger a manual build & push from the **Actions** tab (`workflow_dispatch`). Pushing to `main` also syncs this `README.md` to the Docker Hub repository description.
